@@ -111,18 +111,22 @@ const LandingPage = ({
   }, []);
   const todayName = jakartaNow.dayName;
   const todaySchedules = schedules.filter((schedule) => schedule.day === todayName);
-  const parseAgendaDate = (value: string) => {
-    const [dayValue, monthValue] = value.trim().split(/\s+/);
+  // P1: agenda dates arrive pinned down by the server (resolvedDate) when
+  // they can be; ISO dates parse directly and legacy "15 Des" means this
+  // year. Past agenda are never rolled into next year by invention.
+  const parseAgendaDate = (item: { date: string; resolvedDate?: string | null }) => {
+    const iso = item.resolvedDate || (/^\d{4}-\d{2}-\d{2}$/.test(item.date.trim()) ? item.date.trim() : null);
+    if (iso) {
+      const [year, month, day] = iso.split('-').map(Number);
+      return new Date(year, month - 1, day);
+    }
+    const [dayValue, monthValue] = item.date.trim().split(/\s+/);
     const day = Number(dayValue);
     const month = monthShortNames.findIndex((monthName) => monthName.toLowerCase() === (monthValue || '').slice(0, 3).toLowerCase());
     if (!Number.isInteger(day) || day < 1 || month < 0) return new Date(Number.NaN);
-    const now = new Date();
-    const date = new Date(now.getFullYear(), month, day);
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    if (date < today) date.setFullYear(date.getFullYear() + 1);
-    return date;
+    return new Date(new Date().getFullYear(), month, day);
   };
-  const agendaWithDates = agenda.map((item) => ({ item, date: parseAgendaDate(item.date) })).filter((entry) => !Number.isNaN(entry.date.getTime()));
+  const agendaWithDates = agenda.map((item) => ({ item, date: parseAgendaDate(item) })).filter((entry) => !Number.isNaN(entry.date.getTime()));
   const calendarDays = Array.from({ length: new Date(calendarDate.getFullYear(), calendarDate.getMonth() + 1, 0).getDate() }, (_, index) => index + 1);
   const calendarLeadingDays = Array.from({ length: new Date(calendarDate.getFullYear(), calendarDate.getMonth(), 1).getDay() }, () => null);
   const openFullCalendar = () => {
@@ -501,8 +505,8 @@ const LandingPage = ({
                       return (
                       <div key={item.id} className="flex items-start gap-4">
                         <div className="w-12 text-center shrink-0">
-                          <div className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">{item.date.split(' ')[1]}</div>
-                          <div className="text-lg font-black text-cyan-600 dark:text-cyan-400">{item.date.split(' ')[0]}</div>
+                          <div className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">{parsedDate ? monthShortNames[parsedDate.getMonth()] : ''}</div>
+                          <div className="text-lg font-black text-cyan-600 dark:text-cyan-400">{parsedDate ? parsedDate.getDate() : ''}</div>
                         </div>
                         <div className="pt-1">
                           <div className="font-medium text-slate-800 dark:text-white text-sm leading-tight transition-colors">{item.title}</div>

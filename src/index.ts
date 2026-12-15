@@ -42,6 +42,69 @@ function parseOfficerDuties(value?: string) {
   }
 }
 
+// --- P1: public content identity (class + validity) ---------------------
+// Announcements carry an explicit audience: scope 'sekolah' (classId null)
+// shows on every class page; scope 'kelas' shows only on its own class.
+// Legacy rows (scope and classId both null) are "belum ber-kelas": withheld
+// from every public/student surface, visible in management so the homeroom
+// teacher can assign or delete them. Nothing is auto-attributed or deleted.
+const SEED_ANNOUNCEMENT_TEXTS = new Set([
+  'Batas pengumpulan Tugas Akhir Fisika adalah hari Jumat, pukul 23:59 WIB.',
+  'Jadwal Olahraga besok, jangan lupa membawa baju ganti dan air minum.',
+  'Kepada Tim Futsal Kelas atas raihan Juara 1 Antar Kelas!',
+]);
+const SEED_AGENDA_KEYS = new Set(['15 Okt|Ujian Tengah Semester', '20 Okt|Tugas Praktikum']);
+const isSeedAnnouncement = (item: { text: string }) => SEED_ANNOUNCEMENT_TEXTS.has(item.text.trim());
+const isSeedAgenda = (item: { date: string; title: string }) => SEED_AGENDA_KEYS.has(`${item.date.trim()}|${item.title.trim()}`);
+
+type AnnouncementRow = { classId: number | null; scope: string | null; validFrom: string | null; validUntil: string | null };
+function announcementAudience(item: AnnouncementRow): 'sekolah' | 'kelas' | 'belum_ditetapkan' {
+  if (item.scope === 'sekolah') return 'sekolah';
+  if (item.classId) return 'kelas';
+  return 'belum_ditetapkan';
+}
+function announcementVisibleOn(item: AnnouncementRow, classId: number | null, today: string): boolean {
+  const audience = announcementAudience(item);
+  if (audience === 'belum_ditetapkan') return false;
+  if (audience === 'kelas' && item.classId !== classId) return false;
+  if (item.validFrom && isValidDateString(item.validFrom) && item.validFrom > today) return false;
+  if (item.validUntil && isValidDateString(item.validUntil) && item.validUntil < today) return false;
+  return true;
+}
+// Management view for one class: school-wide, this class's, and unassigned
+// legacy rows (so they can be assigned/deleted); never another class's.
+function announcementForManagement(item: AnnouncementRow, classId: number): boolean {
+  const audience = announcementAudience(item);
+  return audience === 'sekolah' || audience === 'belum_ditetapkan' || item.classId === classId;
+}
+
+const AGENDA_MONTHS: Record<string, number> = {
+  jan: 1, januari: 1, feb: 2, februari: 2, mar: 3, maret: 3, apr: 4, april: 4,
+  mei: 5, jun: 6, juni: 6, jul: 7, juli: 7, agu: 8, ags: 8, agustus: 8,
+  sep: 9, september: 9, okt: 10, oktober: 10, nov: 11, november: 11, des: 12, desember: 12,
+};
+// Resolve an agenda date only when it can be pinned down: ISO as stored, or
+// legacy "15 Des" / "15 Desember 2026" (year defaults to today's year).
+// Anything else ("kapan-kapan", ranges) returns null and is never shown as
+// a dated public agenda.
+function agendaResolvedDate(raw: string, today: string): string | null {
+  const value = (raw || '').trim();
+  if (isValidDateString(value)) return value;
+  const match = (value as string).match(/^(\d{1,2})\s+([A-Za-z]+)(?:\s+(\d{4}))?$/);
+  if (!match) return null;
+  const month = AGENDA_MONTHS[match[2].toLowerCase()];
+  if (!month) return null;
+  const year = match[3] ? Number(match[3]) : Number(today.slice(0, 4));
+  const resolved = `${year}-${String(month).padStart(2, '0')}-${String(Number(match[1])).padStart(2, '0')}`;
+  return isValidDateString(resolved) ? resolved : null;
+}
+function agendaForClassOn(rows: Array<{ id: number; classId: number | null; date: string; title: string; type: string }>, classId: number | null, today: string) {
+  if (!classId) return [];
+  return rows
+    .filter((item) => item.classId === classId && agendaResolvedDate(item.date, today) === today)
+    .map((item) => ({ id: item.id.toString(), date: item.date, title: item.title, type: item.type }));
+}
+
 function getAuthenticatedUser(c: { req: { raw: Request } }): AuthUser | null {
   const token = getCookie(c as any, 'webkelas_session');
   if (!token) return null;
@@ -940,22 +1003,11 @@ async function seedIfNeeded() {
       ]);
     }
 
-    const existingAnn = await db.select().from(announcements);
-    if (existingAnn.length === 0) {
-      await db.insert(announcements).values([
-        { type: 'PENTING', text: 'Batas pengumpulan Tugas Akhir Fisika adalah hari Jumat, pukul 23:59 WIB.' },
-        { type: 'INFO', text: 'Jadwal Olahraga besok, jangan lupa membawa baju ganti dan air minum.' },
-        { type: 'SELAMAT', text: 'Kepada Tim Futsal Kelas atas raihan Juara 1 Antar Kelas!' }
-      ]);
-    }
-
-    const existingAgenda = await db.select().from(agenda);
-    if (existingAgenda.length === 0) {
-      await db.insert(agenda).values([
-        { date: "15 Okt", title: "Ujian Tengah Semester", type: "Ujian" },
-        { date: "20 Okt", title: "Tugas Praktikum", type: "Tugas" },
-      ]);
-    }
+    // P1: announcement/agenda examples are no longer seeded. They used to
+    // reappear on the public page forever (and would return after cleanup
+    // whenever the tables emptied). Existing copies in older databases are
+    // recognised exactly (SEED_* above) and removed only through the
+    // explicit cleanup action in management.
 
     const existingQuotes = await db.select().from(quotes);
     if (existingQuotes.length === 0) {
@@ -1827,6 +1879,30 @@ app.get('/api/class-data', async (c) => {
       };
     });
 
+    // P1: public content is scoped to this class (+ school-wide
+    // announcements) and its validity window. Managers additionally see
+    // unassigned legacy rows of this management view so they can assign
+    // or clean them; anonymous/student/teacher views never do.
+    const today = jakartaTodayString();
+    const isManager = !!(authenticatedUser && canManageClass(authenticatedUser));
+    const visibleAnnouncements = allAnnouncements.filter((item) => isManager
+      ? announcementForManagement(item, currentClass.id)
+      : announcementVisibleOn(item, currentClass.id, today));
+    const visibleAgenda = allAgenda.filter((item) => {
+      if (isManager) return item.classId === currentClass.id || item.classId === null;
+      if (item.classId !== currentClass.id) return false;
+      const resolved = agendaResolvedDate(item.date, today);
+      return !!resolved && resolved >= today;
+    });
+    const visibleGallery = allGalleryItems.filter((item) => isManager
+      ? item.classId === currentClass.id || item.classId === null
+      : item.classId === currentClass.id);
+    // Officers: classId column for new rows; legacy rows take the class of
+    // the student holding the role, so they stay on their own class page.
+    const officerClassId = (officer: typeof allOfficers[number]) =>
+      officer.classId ?? (classStudentIds.has(officer.userId) ? currentClass.id : null);
+    const visibleOfficers = allOfficers.filter((officer) => officerClassId(officer) === currentClass.id);
+
     const stats = {
       attendance: attendanceAverage === null ? '—' : `${attendanceAverage.toFixed(1)}%`,
       averageGrade: gradeAverage === null ? '—' : gradeAverage.toFixed(1),
@@ -1834,19 +1910,25 @@ app.get('/api/class-data', async (c) => {
     };
 
     return c.json({
-      // Dated announcements whose last valid day has passed are withheld
-      // from anonymous visitors; signed-in users still receive them so the
-      // dashboard can show them (marked as expired) and clean them up.
-      announcements: allAnnouncements
-        .filter(a => authenticatedUser || !isAnnouncementExpired(a.validUntil))
-        .map(a => ({ id: a.id.toString(), type: a.type, text: a.text, date: a.validUntil ?? null })),
+      announcements: visibleAnnouncements
+        .map(a => ({
+          id: a.id.toString(), type: a.type, text: a.text,
+          date: a.validUntil ?? null, validFrom: a.validFrom ?? null, validUntil: a.validUntil ?? null,
+          scope: announcementAudience(a), classId: a.classId?.toString() ?? null,
+          isSeed: isManager && isSeedAnnouncement(a),
+        })),
       teachingAnnouncements: authenticatedUser ? classTeachingAnnouncements.map((item) => ({
         id: item.id.toString(), type: item.type, text: item.text, teacherId: item.teacherId.toString(),
         teacherName: announcementTeachers.find((teacher) => teacher.id === item.teacherId)?.name || 'Guru Pengajar',
         subjectId: item.subjectId.toString(), subjectName: announcementSubjects.find((subject) => subject.id === item.subjectId)?.name || 'Mata Pelajaran',
         createdAt: item.createdAt.toISOString(),
       })) : [],
-      agenda: allAgenda.map(g => ({ id: g.id.toString(), date: g.date, title: g.title, type: g.type })),
+      agenda: visibleAgenda.map(g => ({
+        id: g.id.toString(), date: g.date, title: g.title, type: g.type,
+        classId: g.classId?.toString() ?? null,
+        resolvedDate: agendaResolvedDate(g.date, today),
+        isSeed: isManager && isSeedAgenda(g),
+      })),
       schedules: allSchedules.filter((schedule) => TEACHING_DAYS.has(schedule.day)).map(s => ({
         id: s.id.toString(),
         teacherId: s.teacherId?.toString() || null,
@@ -1877,14 +1959,15 @@ app.get('/api/class-data', async (c) => {
         date: ac.date,
         description: ac.description || ''
       })),
-      officers: allOfficers.map(officer => ({
+      officers: visibleOfficers.map(officer => ({
         id: officer.id.toString(),
         userId: officer.userId.toString(),
+        classId: officerClassId(officer)?.toString() ?? null,
         role: officer.role,
         name: allStudents.find(student => student.id === officer.userId)?.name || 'Siswa tidak ditemukan',
       })),
       academicLeaderboard,
-      galleryItems: allGalleryItems.map((item) => ({ id: item.id.toString(), title: item.title, imageUrl: item.imageUrl, description: item.description || '' })),
+      galleryItems: visibleGallery.map((item) => ({ id: item.id.toString(), title: item.title, imageUrl: item.imageUrl, description: item.description || '', classId: item.classId?.toString() ?? null })),
       gradeTrend,
       heroImage: heroImageSetting?.value || '/hero-default.svg',
       homeroomTeacherPhoto: homeroomPhotoSetting?.value || '/wali-kelas-placeholder.svg',
@@ -1916,8 +1999,32 @@ app.post('/api/gallery', async (c) => {
     if (!title || !imageUrl || title.length > 120 || imageUrl.length > 2048 || (!imageUrl.startsWith('/') && !/^https?:\/\//i.test(imageUrl))) {
       return c.json({ error: 'Judul dan URL gambar yang valid wajib diisi.' }, 400);
     }
-    const inserted = await db.insert(galleryItems).values({ title, imageUrl, description: description || null }).returning();
+    const classId = Number(body.classId);
+    if (!Number.isInteger(classId) || classId <= 0) return c.json({ error: 'Kelas galeri wajib dipilih.' }, 400);
+    const classRow = await db.select({ id: classes.id }).from(classes).where(eq(classes.id, classId)).limit(1);
+    if (!classRow.length) return c.json({ error: 'Kelas galeri tidak ditemukan.' }, 400);
+    const inserted = await db.insert(galleryItems).values({ classId, title, imageUrl, description: description || null }).returning();
     return c.json({ id: inserted[0].id.toString() }, 201);
+  } catch (err: any) { return c.json({ error: err.message }, 500); }
+});
+
+// P1: assign (or unassign) a gallery item's class — the explicit step that
+// makes a legacy unassigned photo public on exactly one class page.
+app.put('/api/gallery/:id', async (c) => {
+  try {
+    const id = Number(c.req.param('id'));
+    const body = await c.req.json().catch(() => ({}));
+    if (!Number.isInteger(id)) return c.json({ error: 'ID galeri tidak valid.' }, 400);
+    const classId = body.classId === null || body.classId === '' || body.classId === undefined ? null : Number(body.classId);
+    if (classId !== null && (!Number.isInteger(classId) || classId <= 0)) return c.json({ error: 'Kelas galeri tidak valid.' }, 400);
+    if (classId !== null) {
+      const classRow = await db.select({ id: classes.id }).from(classes).where(eq(classes.id, classId)).limit(1);
+      if (!classRow.length) return c.json({ error: 'Kelas galeri tidak ditemukan.' }, 400);
+    }
+    const existing = await db.select({ id: galleryItems.id }).from(galleryItems).where(eq(galleryItems.id, id)).limit(1);
+    if (!existing.length) return c.json({ error: 'Foto galeri tidak ditemukan.' }, 404);
+    await db.update(galleryItems).set({ classId }).where(eq(galleryItems.id, id));
+    return c.json({ success: true, classId: classId?.toString() ?? null });
   } catch (err: any) { return c.json({ error: err.message }, 500); }
 });
 
@@ -1975,15 +2082,29 @@ app.post('/api/class-officers', async (c) => {
     }
 
     const student = await db.select().from(users).where(and(eq(users.id, userId), eq(users.role, 'student'), eq(users.status, 'Aktif'))).limit(1);
-    if (!student.length) return c.json({ error: 'Siswa aktif tidak ditemukan.' }, 400);
-
-    const existingRole = await db.select().from(classOfficers).where(eq(classOfficers.role, role)).limit(1);
-    if (existingRole.length) {
-      await db.update(classOfficers).set({ userId }).where(eq(classOfficers.id, existingRole[0].id));
-      return c.json({ success: true, id: existingRole[0].id.toString(), action: 'updated' });
+    if (!student.length || !student[0].classId) return c.json({ error: 'Siswa aktif tidak ditemukan.' }, 400);
+    // P1: the officer belongs to the student's class; an explicit classId
+    // must agree, so a role can never be planted on another class's page.
+    const classId = student[0].classId;
+    if (body.classId !== undefined && body.classId !== null && Number(body.classId) !== classId) {
+      return c.json({ error: 'Pengurus harus berasal dari kelas yang sama.' }, 400);
     }
 
-    const inserted = await db.insert(classOfficers).values({ userId, role }).returning({ id: classOfficers.id });
+    const sameRole = await db.select().from(classOfficers).where(eq(classOfficers.role, role));
+    let existingRole = null as typeof sameRole[number] | null;
+    for (const officer of sameRole) {
+      if (officer.classId === classId) { existingRole = officer; break; }
+      if (officer.classId === null) {
+        const holder = await db.select({ classId: users.classId }).from(users).where(eq(users.id, officer.userId)).limit(1);
+        if (holder[0]?.classId === classId) { existingRole = officer; break; }
+      }
+    }
+    if (existingRole) {
+      await db.update(classOfficers).set({ userId, classId }).where(eq(classOfficers.id, existingRole.id));
+      return c.json({ success: true, id: existingRole.id.toString(), action: 'updated' });
+    }
+
+    const inserted = await db.insert(classOfficers).values({ classId, userId, role }).returning({ id: classOfficers.id });
     return c.json({ success: true, id: inserted[0].id.toString(), action: 'created' });
   } catch (err: any) {
     return c.json({ error: err.message }, 500);
@@ -2102,45 +2223,79 @@ function isValidAnnouncementDate(value: unknown): value is string {
   return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
 }
 
-// "Today" for expiry checks follows the school's timezone, not the host's.
-function schoolTodayString(): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-}
-
-function isAnnouncementExpired(validUntil: string | null | undefined): boolean {
-  if (!validUntil || !isValidAnnouncementDate(validUntil)) return false;
-  return validUntil < schoolTodayString();
-}
 
 const ANNOUNCEMENT_DATE_ERROR = 'Tanggal berlaku pengumuman tidak sah. Pilih tanggal kalender yang valid.';
 
-// Add a new announcement
+// Add a new announcement. Audience is explicit: scope 'sekolah' shows on
+// every class page; scope 'kelas' (default) only on the chosen class.
 app.post('/api/announcements', async (c) => {
   try {
     const body = await c.req.json();
-    const validUntil = body.date ?? null;
-    if (validUntil !== null && validUntil !== '' && !isValidAnnouncementDate(validUntil)) {
-      return c.json({ error: ANNOUNCEMENT_DATE_ERROR }, 400);
+    const type = typeof body.type === 'string' ? body.type : 'INFO';
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    const scope = body.scope === 'sekolah' ? 'sekolah' : 'kelas';
+    const classId = scope === 'sekolah' ? null : Number(body.classId);
+    const validFrom = body.validFrom ?? null;
+    const validUntil = body.validUntil ?? body.date ?? null;
+    if (!['PENTING', 'INFO', 'SELAMAT'].includes(type) || !text || text.length > 500) {
+      return c.json({ error: 'Isi pengumuman wajib diisi (maksimal 500 karakter).' }, 400);
     }
-    const result = await db.insert(announcements).values({ type: body.type, text: body.text, validUntil: validUntil || null }).returning();
+    if (scope === 'kelas' && (!Number.isInteger(classId) || (classId as number) <= 0)) {
+      return c.json({ error: 'Kelas tujuan pengumuman wajib dipilih.' }, 400);
+    }
+    if (scope === 'kelas') {
+      const classRow = await db.select({ id: classes.id }).from(classes).where(eq(classes.id, classId as number)).limit(1);
+      if (!classRow.length) return c.json({ error: 'Kelas tujuan pengumuman tidak ditemukan.' }, 400);
+    }
+    for (const value of [validFrom, validUntil]) {
+      if (value !== null && value !== '' && !isValidAnnouncementDate(value)) {
+        return c.json({ error: ANNOUNCEMENT_DATE_ERROR }, 400);
+      }
+    }
+    if (validFrom && validUntil && validFrom > validUntil) {
+      return c.json({ error: 'Tanggal mulai berlaku tidak boleh sesudah tanggal berlaku terakhir.' }, 400);
+    }
+    const result = await db.insert(announcements).values({
+      classId, scope, type: type as 'PENTING' | 'INFO' | 'SELAMAT', text,
+      validFrom: validFrom || null, validUntil: validUntil || null,
+    }).returning();
     return c.json({ success: true, id: result[0]?.id?.toString() });
   } catch (err: any) {
     return c.json({ error: err.message }, 500);
   }
 });
 
-// Set or clear the "valid until" date of an existing announcement
+// Update an announcement's audience and/or validity window. Fields absent
+// from the body keep their stored value; classId null with scope 'kelas'
+// returns a legacy row to "belum ber-kelas" (hidden publicly).
 app.put('/api/announcements/:id', async (c) => {
   try {
     const id = parseInt(c.req.param('id'));
-    const body = await c.req.json();
-    const validUntil = body.date ?? null;
-    if (validUntil !== null && validUntil !== '' && !isValidAnnouncementDate(validUntil)) {
-      return c.json({ error: ANNOUNCEMENT_DATE_ERROR }, 400);
+    const body = await c.req.json().catch(() => ({}));
+    const existing = (await db.select().from(announcements).where(eq(announcements.id, id)).limit(1))[0];
+    if (!existing) return c.json({ error: 'Pengumuman tidak ditemukan.' }, 404);
+    const scope = body.scope === undefined ? existing.scope : (body.scope === 'sekolah' ? 'sekolah' : body.scope === 'kelas' ? 'kelas' : null);
+    if (body.scope !== undefined && scope === null) return c.json({ error: 'Tujuan pengumuman tidak valid.' }, 400);
+    let classId = existing.classId;
+    if (scope === 'sekolah') classId = null;
+    else if (body.classId !== undefined) {
+      classId = body.classId === null || body.classId === '' ? null : Number(body.classId);
+      if (classId !== null && (!Number.isInteger(classId) || classId <= 0)) return c.json({ error: 'Kelas tujuan pengumuman tidak valid.' }, 400);
+      if (classId !== null) {
+        const classRow = await db.select({ id: classes.id }).from(classes).where(eq(classes.id, classId)).limit(1);
+        if (!classRow.length) return c.json({ error: 'Kelas tujuan pengumuman tidak ditemukan.' }, 400);
+      }
     }
-    const existing = await db.select({ id: announcements.id }).from(announcements).where(eq(announcements.id, id)).limit(1);
-    if (!existing[0]) return c.json({ error: 'Pengumuman tidak ditemukan.' }, 404);
-    await db.update(announcements).set({ validUntil: validUntil || null }).where(eq(announcements.id, id));
+    const validFrom = body.validFrom === undefined ? existing.validFrom : (body.validFrom || null);
+    const validUntil = (body.validUntil === undefined && body.date === undefined)
+      ? existing.validUntil : ((body.validUntil ?? body.date) || null);
+    for (const value of [validFrom, validUntil]) {
+      if (value !== null && !isValidAnnouncementDate(value)) return c.json({ error: ANNOUNCEMENT_DATE_ERROR }, 400);
+    }
+    if (validFrom && validUntil && validFrom > validUntil) {
+      return c.json({ error: 'Tanggal mulai berlaku tidak boleh sesudah tanggal berlaku terakhir.' }, 400);
+    }
+    await db.update(announcements).set({ scope, classId, validFrom, validUntil }).where(eq(announcements.id, id));
     return c.json({ success: true });
   } catch (err: any) {
     return c.json({ error: err.message }, 500);
@@ -2158,12 +2313,51 @@ app.delete('/api/announcements/:id', async (c) => {
   }
 });
 
-// Add a new agenda item
+// Add a new agenda item. New agenda dates are ISO (YYYY-MM-DD) from a date
+// picker and always belong to a chosen class.
 app.post('/api/agenda', async (c) => {
   try {
     const body = await c.req.json();
-    const result = await db.insert(agenda).values({ date: body.date, title: body.title, type: body.type }).returning();
+    const date = typeof body.date === 'string' ? body.date.trim() : '';
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    const type = typeof body.type === 'string' && body.type.trim() ? body.type.trim() : 'Kegiatan';
+    const classId = Number(body.classId);
+    if (!isValidDateString(date)) return c.json({ error: 'Tanggal agenda harus dipilih dari kalender (format YYYY-MM-DD).' }, 400);
+    if (!title || title.length > 200 || type.length > 50) return c.json({ error: 'Judul agenda wajib diisi (maksimal 200 karakter).' }, 400);
+    if (!Number.isInteger(classId) || classId <= 0) return c.json({ error: 'Kelas agenda wajib dipilih.' }, 400);
+    const classRow = await db.select({ id: classes.id }).from(classes).where(eq(classes.id, classId)).limit(1);
+    if (!classRow.length) return c.json({ error: 'Kelas agenda tidak ditemukan.' }, 400);
+    const result = await db.insert(agenda).values({ classId, date, title, type }).returning();
     return c.json({ success: true, id: result[0]?.id?.toString() });
+  } catch (err: any) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
+// Assign a legacy agenda row to a class (or back to unassigned), and/or
+// replace its free-text date with an ISO date.
+app.put('/api/agenda/:id', async (c) => {
+  try {
+    const id = parseInt(c.req.param('id'));
+    const body = await c.req.json().catch(() => ({}));
+    const existing = (await db.select().from(agenda).where(eq(agenda.id, id)).limit(1))[0];
+    if (!existing) return c.json({ error: 'Agenda tidak ditemukan.' }, 404);
+    let classId = existing.classId;
+    if (body.classId !== undefined) {
+      classId = body.classId === null || body.classId === '' ? null : Number(body.classId);
+      if (classId !== null && (!Number.isInteger(classId) || classId <= 0)) return c.json({ error: 'Kelas agenda tidak valid.' }, 400);
+      if (classId !== null) {
+        const classRow = await db.select({ id: classes.id }).from(classes).where(eq(classes.id, classId)).limit(1);
+        if (!classRow.length) return c.json({ error: 'Kelas agenda tidak ditemukan.' }, 400);
+      }
+    }
+    let date = existing.date;
+    if (body.date !== undefined) {
+      if (!isValidDateString(body.date)) return c.json({ error: 'Tanggal agenda harus format YYYY-MM-DD.' }, 400);
+      date = body.date;
+    }
+    await db.update(agenda).set({ classId, date }).where(eq(agenda.id, id));
+    return c.json({ success: true });
   } catch (err: any) {
     return c.json({ error: err.message }, 500);
   }
@@ -2175,6 +2369,23 @@ app.delete('/api/agenda/:id', async (c) => {
     const id = parseInt(c.req.param('id'));
     await db.delete(agenda).where(eq(agenda.id, id));
     return c.json({ success: true });
+  } catch (err: any) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
+// P1 seed cleanup: explicit manager action deleting ONLY the exact legacy
+// example announcements/agenda recognised above. Nothing else is touched,
+// and seeding no longer recreates them.
+app.post('/api/public-content/cleanup-seed', async (c) => {
+  try {
+    const user = getAuthenticatedUser(c);
+    if (!user || !canManageClass(user)) return c.json({ error: 'Pembersihan data contoh hanya untuk wali kelas/admin.' }, 403);
+    const seedAnnouncements = (await db.select().from(announcements)).filter(isSeedAnnouncement);
+    const seedAgenda = (await db.select().from(agenda)).filter(isSeedAgenda);
+    for (const item of seedAnnouncements) await db.delete(announcements).where(eq(announcements.id, item.id));
+    for (const item of seedAgenda) await db.delete(agenda).where(eq(agenda.id, item.id));
+    return c.json({ success: true, deletedAnnouncements: seedAnnouncements.length, deletedAgenda: seedAgenda.length });
   } catch (err: any) {
     return c.json({ error: err.message }, 500);
   }
@@ -2862,7 +3073,7 @@ app.get('/api/student/attendance-history', async (c) => {
 // agenda free-text dates only count as "today" when they can be pinned to
 // today (ISO date, or "15 Des" day+month as in W4) — anything else stays
 // in its original place (tab Jadwal) and is never invented as today's.
-// Global announcements respect validUntil; teaching announcements have no
+// P1 announcements respect audience + validity window; teaching announcements have no
 // expiry field, so only the last 14 days are shown as still relevant.
 // Worship stays separate from daily attendance.
 app.get('/api/student/today', async (c) => {
@@ -2918,20 +3129,17 @@ app.get('/api/student/today', async (c) => {
       return { id: item.id.toString(), subject: item.subject, timeStart: item.timeStart, timeEnd: item.timeEnd, teacherName: item.teacherName || '', color: item.color, state };
     });
 
-    const monthShort = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'][Number(today.slice(5, 7)) - 1];
+    // P1: only this class's agenda, and only announcements whose audience
+    // is school-wide or this class within their validity window. Legacy
+    // unassigned rows never reach the student home.
     const agendaRows = await db.select().from(agenda);
-    const agendaToday = agendaRows.filter((item) => {
-      const raw = item.date.trim();
-      if (raw === today) return true;
-      const match = raw.match(/^(\d{1,2})\s+([A-Za-z]{3,})/);
-      return !!match && Number(match[1]) === Number(today.slice(8, 10)) && match[2].slice(0, 3).toLowerCase() === monthShort.toLowerCase();
-    }).map((item) => ({ id: item.id.toString(), date: item.date, title: item.title, type: item.type }));
+    const agendaToday = agendaForClassOn(agendaRows, student.classId, today);
 
     const globalAnnouncements = (await db.select().from(announcements))
-      .filter((item) => !item.validUntil || !isValidDateString(item.validUntil) || item.validUntil >= today)
+      .filter((item) => announcementVisibleOn(item, student.classId, today))
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id - a.id)
       .slice(0, 5)
-      .map((item) => ({ id: `sekolah-${item.id}`, source: 'sekolah' as const, type: item.type, text: item.text, validUntil: item.validUntil, teacherName: null as string | null, subjectName: null as string | null }));
+      .map((item) => ({ id: `pengumuman-${item.id}`, source: (announcementAudience(item) === 'sekolah' ? 'sekolah' : 'kelas') as 'sekolah' | 'kelas', type: item.type, text: item.text, validUntil: item.validUntil, teacherName: null as string | null, subjectName: null as string | null }));
     const fourteenDaysAgo = Date.now() - 14 * 24 * 60 * 60 * 1000;
     const teachingRows = student.classId
       ? (await db.select().from(teachingAnnouncements).where(eq(teachingAnnouncements.classId, student.classId)))
@@ -3921,13 +4129,8 @@ app.get('/api/homeroom/today', async (c) => {
         followUpDate: note.followUpDate, overdue: (note.followUpDate || '') < today,
       }));
     const dayName = DAY_NAMES[new Date(`${today}T12:00:00Z`).getUTCDay()];
-    const monthShort = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'][Number(today.slice(5, 7)) - 1];
-    const agendaToday = agendaRows.filter((item) => {
-      const raw = item.date.trim();
-      if (raw === today) return true;
-      const match = raw.match(/^(\d{1,2})\s+([A-Za-z]{3,})/);
-      return !!match && Number(match[1]) === Number(today.slice(8, 10)) && match[2].slice(0, 3).toLowerCase() === monthShort.toLowerCase();
-    }).map((item) => ({ id: item.id.toString(), date: item.date, title: item.title, type: item.type }));
+    // P1: Hari Ini shows only this class's agenda for today.
+    const agendaToday = agendaForClassOn(agendaRows, classId, today);
     return c.json({
       date: today, dayName,
       class: { id: classRow.id.toString(), name: classRow.name, academicYear: classRow.academicYear },

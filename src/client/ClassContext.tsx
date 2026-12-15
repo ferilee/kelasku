@@ -6,6 +6,14 @@ export interface Announcement {
   type: 'PENTING' | 'INFO' | 'SELAMAT';
   // Last day (YYYY-MM-DD) the announcement is shown publicly; null = no expiry.
   date?: string | null;
+  // P1: explicit audience + validity window. scope 'sekolah' = every class
+  // page; 'kelas' = only classId; 'belum_ditetapkan' = legacy row hidden
+  // publicly until a manager assigns it.
+  validFrom?: string | null;
+  validUntil?: string | null;
+  scope?: 'sekolah' | 'kelas' | 'belum_ditetapkan';
+  classId?: string | null;
+  isSeed?: boolean;
 }
 
 export interface TeachingAnnouncement extends Announcement {
@@ -21,6 +29,11 @@ export interface AgendaItem {
   date: string;
   title: string;
   type: string;
+  // P1: owning class (null = legacy, management only), the pinned-down
+  // ISO date when the stored date can be resolved, and seed recognition.
+  classId?: string | null;
+  resolvedDate?: string | null;
+  isSeed?: boolean;
 }
 
 export interface Student {
@@ -80,6 +93,7 @@ export interface Achievement {
 export interface ClassOfficer {
   id: string;
   userId: string;
+  classId?: string | null;
   role: string;
   name: string;
 }
@@ -95,7 +109,7 @@ export interface GradeTrendEntry {
   average: number | null;
 }
 
-export interface GalleryItem { id: string; title: string; imageUrl: string; description: string; }
+export interface GalleryItem { id: string; title: string; imageUrl: string; description: string; classId?: string | null; }
 export interface ClassRoom { id: string; name: string; academicYear: string; status: 'Aktif' | 'Nonaktif'; }
 export interface OfficerDuty { key: 'ketua' | 'wakil' | 'sekretaris' | 'bendahara'; label: string; description: string; }
 
@@ -132,16 +146,19 @@ export interface ClassData {
   updateHomeroomTeacherPhoto: (imageUrl: string) => Promise<void>;
   resetHomeroomTeacherPhoto: () => Promise<void>;
   updateClassProfile: (className: string, academicYear: string, homeroomWhatsapp?: string) => Promise<void>;
-  saveClassOfficer: (userId: string, role: string) => Promise<void>;
+  saveClassOfficer: (userId: string, role: string, classId?: string | null) => Promise<void>;
   removeClassOfficer: (id: string) => Promise<void>;
   updateOfficerDuties: (duties: OfficerDuty[]) => Promise<void>;
   addGalleryItem: (item: Omit<GalleryItem, 'id'>) => Promise<void>;
+  updateGalleryClass: (id: string, classId: string | null) => Promise<void>;
   removeGalleryItem: (id: string) => Promise<void>;
   addAnnouncement: (ann: Announcement) => void;
-  updateAnnouncementDate: (id: string, date: string | null) => Promise<void>;
+  updateAnnouncement: (id: string, patch: { scope?: 'sekolah' | 'kelas'; classId?: string | null; validFrom?: string | null; validUntil?: string | null }) => Promise<void>;
   removeAnnouncement: (id: string) => void;
   addAgenda: (item: AgendaItem) => void;
+  updateAgendaClass: (id: string, classId: string | null) => Promise<void>;
   removeAgenda: (id: string) => void;
+  cleanupSeedContent: () => Promise<{ deletedAnnouncements: number; deletedAgenda: number }>;
   addSchedule: (item: Omit<ScheduleItem, 'id'> & { id?: string }) => Promise<void>;
   removeSchedule: (id: string) => Promise<void>;
   addStudent: (student: Student) => void;
@@ -325,9 +342,9 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
     await fetchClassData();
   };
 
-  const saveClassOfficer = async (userId: string, role: string) => {
+  const saveClassOfficer = async (userId: string, role: string, classId?: string | null) => {
     const response = await fetch('/api/class-officers', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId, role })
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId, role, classId: classId ?? undefined })
     });
     if (!response.ok) throw new Error((await response.json()).error || 'Gagal menyimpan pengurus kelas');
     await fetchClassData();
@@ -353,6 +370,12 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
     await fetchClassData();
   };
 
+  const updateGalleryClass = async (id: string, classId: string | null) => {
+    const response = await fetch(`/api/gallery/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ classId }) });
+    if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Gagal menetapkan kelas galeri');
+    await fetchClassData();
+  };
+
   const removeGalleryItem = async (id: string) => {
     const response = await fetch(`/api/gallery/${id}`, { method: 'DELETE' });
     if (!response.ok) throw new Error('Gagal menghapus foto galeri');
@@ -364,7 +387,7 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
       const response = await fetch('/api/announcements', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type: ann.type, text: ann.text, date: ann.date ?? null })
+        body: JSON.stringify({ type: ann.type, text: ann.text, scope: ann.scope === 'sekolah' ? 'sekolah' : 'kelas', classId: ann.classId ?? classId, validFrom: ann.validFrom ?? null, validUntil: ann.validUntil ?? ann.date ?? null })
       });
       if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Gagal menampilkan informasi');
       await fetchClassData();
@@ -374,13 +397,13 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
-  const updateAnnouncementDate = async (id: string, date: string | null) => {
+  const updateAnnouncement = async (id: string, patch: { scope?: 'sekolah' | 'kelas'; classId?: string | null; validFrom?: string | null; validUntil?: string | null }) => {
     const response = await fetch(`/api/announcements/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ date })
+      body: JSON.stringify(patch)
     });
-    if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Gagal memperbarui tanggal pengumuman');
+    if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Gagal memperbarui pengumuman');
     await fetchClassData();
   };
 
@@ -400,7 +423,7 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
       const response = await fetch('/api/agenda', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ date: item.date, title: item.title, type: item.type })
+        body: JSON.stringify({ date: item.date, title: item.title, type: item.type, classId: item.classId ?? classId })
       });
       if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Gagal menyimpan agenda');
       await fetchClassData();
@@ -408,6 +431,20 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
       console.error('Error adding agenda:', err);
       throw err;
     }
+  };
+
+  const updateAgendaClass = async (id: string, agendaClassId: string | null) => {
+    const response = await fetch(`/api/agenda/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ classId: agendaClassId }) });
+    if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Gagal menetapkan kelas agenda');
+    await fetchClassData();
+  };
+
+  const cleanupSeedContent = async () => {
+    const response = await fetch('/api/public-content/cleanup-seed', { method: 'POST' });
+    if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Gagal membersihkan data contoh');
+    const result = await response.json();
+    await fetchClassData();
+    return { deletedAnnouncements: result.deletedAnnouncements || 0, deletedAgenda: result.deletedAgenda || 0 };
   };
 
   const removeAgenda = async (id: string) => {
@@ -573,12 +610,15 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
       saveClassOfficer,
     removeClassOfficer, updateOfficerDuties,
       addGalleryItem,
+      updateGalleryClass,
       removeGalleryItem,
       addAnnouncement,
-      updateAnnouncementDate,
+      updateAnnouncement,
       removeAnnouncement,
       addAgenda,
+      updateAgendaClass,
       removeAgenda,
+      cleanupSeedContent,
       addSchedule,
       removeSchedule,
       addStudent,

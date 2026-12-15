@@ -99,8 +99,11 @@ sqlite.run(`
 
   CREATE TABLE IF NOT EXISTS announcements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    class_id INTEGER REFERENCES classes(id),
+    scope TEXT,
     type TEXT NOT NULL DEFAULT 'INFO',
     text TEXT NOT NULL,
+    valid_from TEXT,
     valid_until TEXT,
     created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
   );
@@ -117,6 +120,7 @@ sqlite.run(`
 
   CREATE TABLE IF NOT EXISTS agenda (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    class_id INTEGER REFERENCES classes(id),
     date TEXT NOT NULL,
     title TEXT NOT NULL,
     type TEXT NOT NULL DEFAULT 'Kegiatan',
@@ -138,6 +142,7 @@ sqlite.run(`
 
   CREATE TABLE IF NOT EXISTS gallery_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    class_id INTEGER REFERENCES classes(id),
     title TEXT NOT NULL,
     image_url TEXT NOT NULL,
     description TEXT,
@@ -172,6 +177,7 @@ sqlite.run(`
 
   CREATE TABLE IF NOT EXISTS class_officers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    class_id INTEGER REFERENCES classes(id),
     user_id INTEGER NOT NULL REFERENCES users(id),
     role TEXT NOT NULL,
     created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
@@ -414,6 +420,15 @@ addColumnIfMissing('users', 'student_phone', 'student_phone TEXT');
 addColumnIfMissing('users', 'parent_phone', 'parent_phone TEXT');
 addColumnIfMissing('student_login_events', 'link_method', 'link_method TEXT');
 addColumnIfMissing('announcements', 'valid_until', 'valid_until TEXT');
+// P1: public content gains an owning class + validity window. Additive
+// only; legacy rows keep class_id/scope NULL ("belum ber-kelas") and are
+// withheld from public pages until a manager assigns them explicitly.
+addColumnIfMissing('announcements', 'class_id', 'class_id INTEGER REFERENCES classes(id)');
+addColumnIfMissing('announcements', 'scope', 'scope TEXT');
+addColumnIfMissing('announcements', 'valid_from', 'valid_from TEXT');
+addColumnIfMissing('agenda', 'class_id', 'class_id INTEGER REFERENCES classes(id)');
+addColumnIfMissing('gallery_items', 'class_id', 'class_id INTEGER REFERENCES classes(id)');
+addColumnIfMissing('class_officers', 'class_id', 'class_id INTEGER REFERENCES classes(id)');
 addColumnIfMissing('behavior_records', 'subject', 'subject TEXT');
 addColumnIfMissing('behavior_records', 'recorded_by', 'recorded_by INTEGER REFERENCES users(id)');
 addColumnIfMissing('attendance', 'subject', 'subject TEXT');

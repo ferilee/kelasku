@@ -131,10 +131,17 @@ export const submissions = sqliteTable('submissions', {
 
 export const announcements = sqliteTable('announcements', {
   id: integer('id').primaryKey({ autoIncrement: true }),
+  // P1: explicit audience. 'sekolah' shows on every class page (classId
+  // null); 'kelas' shows only on its class. Legacy rows have scope and
+  // classId null = not yet assigned, hidden publicly until a manager
+  // assigns them, never silently attributed to a class.
+  classId: integer('class_id').references(() => classes.id),
+  scope: text('scope', { enum: ['sekolah', 'kelas'] }),
   type: text('type', { enum: ['PENTING', 'INFO', 'SELAMAT'] }).notNull().default('INFO'),
   text: text('text').notNull(),
-  // Optional last day (YYYY-MM-DD) the announcement is shown publicly.
-  // Null means it has no expiry and is always shown.
+  // Optional first/last day (YYYY-MM-DD) shown publicly, inclusive.
+  // Null means unbounded on that side.
+  validFrom: text('valid_from'),
   validUntil: text('valid_until'),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
 });
@@ -151,7 +158,9 @@ export const teachingAnnouncements = sqliteTable('teaching_announcements', {
 
 export const agenda = sqliteTable('agenda', {
   id: integer('id').primaryKey({ autoIncrement: true }),
-  date: text('date').notNull(), // e.g. "15 Okt"
+  // P1: owning class; null = legacy row not yet assigned (management only).
+  classId: integer('class_id').references(() => classes.id),
+  date: text('date').notNull(), // ISO YYYY-MM-DD for new rows; legacy free text e.g. "15 Okt"
   title: text('title').notNull(),
   type: text('type').notNull().default('Kegiatan'),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
@@ -172,6 +181,7 @@ export const pageSettings = sqliteTable('page_settings', {
 
 export const galleryItems = sqliteTable('gallery_items', {
   id: integer('id').primaryKey({ autoIncrement: true }),
+  classId: integer('class_id').references(() => classes.id),
   title: text('title').notNull(),
   imageUrl: text('image_url').notNull(),
   description: text('description'),
@@ -196,6 +206,7 @@ export const subjects = sqliteTable('subjects', {
 
 export const classOfficers = sqliteTable('class_officers', {
   id: integer('id').primaryKey({ autoIncrement: true }),
+  classId: integer('class_id').references(() => classes.id),
   userId: integer('user_id').notNull().references(() => users.id),
   role: text('role').notNull(),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),

@@ -837,6 +837,9 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
   const [galleryTitle, setGalleryTitle] = useState('');
   const [galleryImageUrl, setGalleryImageUrl] = useState('');
   const [galleryDescription, setGalleryDescription] = useState('');
+  // P1: owning class for new public content; '' = the class being managed.
+  const [galleryClassId, setGalleryClassId] = useState('');
+  const [agendaClassId, setAgendaClassId] = useState('');
   const [officerRole, setOfficerRole] = useState('Ketua Kelas');
   const [officerStudentId, setOfficerStudentId] = useState('');
   const [teachers, setTeachers] = useState<{ id: string; name: string; identifier: string; status: string; primaryRole?: string }[]>([]);
@@ -875,6 +878,9 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
   const [newAnnType, setNewAnnType] = useState<'PENTING' | 'INFO' | 'SELAMAT'>('INFO');
   const [newAnnText, setNewAnnText] = useState('');
   const [newAnnDate, setNewAnnDate] = useState('');
+  const [newAnnValidFrom, setNewAnnValidFrom] = useState('');
+  // 'sekolah' = every class page; otherwise a class id ('' = current class).
+  const [newAnnTarget, setNewAnnTarget] = useState('');
   const [teachingAnnouncementType, setTeachingAnnouncementType] = useState<'PENTING' | 'INFO' | 'SELAMAT'>('INFO');
   const [teachingAnnouncementText, setTeachingAnnouncementText] = useState('');
 
@@ -1847,28 +1853,50 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
   const handleAddAnnouncement = async () => {
     if (!newAnnText) return;
     try {
-      await classData.addAnnouncement({ id: Date.now().toString(), type: newAnnType, text: newAnnText, date: newAnnDate || null });
+      await classData.addAnnouncement({
+        id: Date.now().toString(), type: newAnnType, text: newAnnText, date: newAnnDate || null,
+        validFrom: newAnnValidFrom || null, validUntil: newAnnDate || null,
+        scope: newAnnTarget === 'sekolah' ? 'sekolah' : 'kelas',
+        classId: newAnnTarget === 'sekolah' ? null : (newAnnTarget || classData.classId),
+      });
       setNewAnnText('');
       setNewAnnDate('');
+      setNewAnnValidFrom('');
       notify('Pengumuman berhasil ditampilkan.', 'success');
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Gagal menampilkan pengumuman.', 'error');
     }
   };
 
-  const handleAnnouncementDateChange = async (id: string, date: string) => {
+  const handleAnnouncementPatch = async (id: string, patch: { scope?: 'sekolah' | 'kelas'; classId?: string | null; validFrom?: string | null; validUntil?: string | null }, message: string) => {
     try {
-      await classData.updateAnnouncementDate(id, date || null);
-      notify(date ? 'Tanggal berlaku pengumuman disimpan.' : 'Tanggal berlaku pengumuman dihapus.', 'success');
+      await classData.updateAnnouncement(id, patch);
+      notify(message, 'success');
     } catch (error) {
-      notify(error instanceof Error ? error.message : 'Gagal memperbarui tanggal pengumuman.', 'error');
+      notify(error instanceof Error ? error.message : 'Gagal memperbarui pengumuman.', 'error');
+    }
+  };
+
+  const handleCleanupSeed = async () => {
+    const seedCount = classData.announcements.filter((ann) => ann.isSeed).length
+      + classData.agenda.filter((item) => item.isSeed).length;
+    if (!(await confirm({
+      title: 'Hapus data contoh lama',
+      message: `Hapus ${seedCount} data contoh bawaan lama (pengumuman/agenda contoh) secara permanen? Data lain tidak disentuh.`,
+      danger: true, confirmLabel: 'Hapus data contoh',
+    }))) return;
+    try {
+      const result = await classData.cleanupSeedContent();
+      notify(`Data contoh dibersihkan: ${result.deletedAnnouncements} pengumuman dan ${result.deletedAgenda} agenda dihapus.`, 'success');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Gagal membersihkan data contoh.', 'error');
     }
   };
 
   const handleAddAgenda = async () => {
     if (!newAgendaTitle || !newAgendaDate) return;
     try {
-      await classData.addAgenda({ id: Date.now().toString(), date: newAgendaDate, title: newAgendaTitle, type: newAgendaType });
+      await classData.addAgenda({ id: Date.now().toString(), date: newAgendaDate, title: newAgendaTitle, type: newAgendaType, classId: agendaClassId || classData.classId });
       setNewAgendaDate('');
       setNewAgendaTitle('');
       notify('Agenda berhasil ditambahkan.', 'success');
@@ -3722,9 +3750,9 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
 
               <div id="settings-gallery" className={`${settingsView === 'gallery' ? '' : 'hidden '}bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 scroll-mt-6`}>
                 <div className="flex items-start gap-3 mb-4 border-b border-slate-100 dark:border-slate-700 pb-3"><span className="p-2 rounded-lg bg-pink-50 dark:bg-pink-950/40 text-pink-600 dark:text-pink-400"><ImageIcon className="h-5 w-5" /></span><div><h3 className="text-lg font-bold text-slate-800 dark:text-slate-100">Galeri Momen Kelas</h3><p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Tambahkan dokumentasi kegiatan kelas melalui URL gambar.</p></div></div>
-                <div className="grid gap-3 sm:grid-cols-2"><div><label className="mb-1 block text-xs font-medium text-slate-500">Judul</label><input value={galleryTitle} onChange={(event) => setGalleryTitle(event.target.value)} placeholder="Contoh: Kegiatan Projek P5" className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-sm text-slate-800 dark:text-slate-200 outline-none" /></div><div><label className="mb-1 block text-xs font-medium text-slate-500">URL Gambar</label><input value={galleryImageUrl} onChange={(event) => setGalleryImageUrl(event.target.value)} placeholder="https://contoh.sch.id/kegiatan.jpg" className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-sm text-slate-800 dark:text-slate-200 outline-none" /></div><div className="sm:col-span-2"><label className="mb-1 block text-xs font-medium text-slate-500">Keterangan (opsional)</label><input value={galleryDescription} onChange={(event) => setGalleryDescription(event.target.value)} placeholder="Deskripsi singkat kegiatan" className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-sm text-slate-800 dark:text-slate-200 outline-none" /></div></div>
-                <div className="mt-3 flex flex-wrap gap-3"><button disabled={!galleryTitle.trim() || !galleryImageUrl.trim()} onClick={async () => { try { await classData.addGalleryItem({ title: galleryTitle, imageUrl: galleryImageUrl, description: galleryDescription }); setGalleryTitle(''); setGalleryImageUrl(''); setGalleryDescription(''); notify('Foto galeri berhasil ditambahkan.'); } catch (error) { notify(error instanceof Error ? error.message : 'Gagal menambah foto galeri.'); } }} className="flex items-center gap-2 rounded-lg bg-pink-600 px-4 py-2 font-medium text-white transition-colors hover:bg-pink-700 disabled:opacity-50"><Plus className="h-4 w-4" /> Tambah Foto</button>{galleryImageUrl && <img src={galleryImageUrl} alt="Pratinjau galeri" className="h-10 w-10 rounded-lg object-cover" onError={(event) => { event.currentTarget.style.display = 'none'; }} />}</div>
-                <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">{classData.galleryItems.length === 0 ? <p className="col-span-full py-3 text-center text-sm text-slate-400">Belum ada foto galeri.</p> : classData.galleryItems.map((item) => <div key={item.id} className="group relative overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700"><img src={item.imageUrl} alt={item.title} className="aspect-square w-full object-cover" onError={(event) => { event.currentTarget.style.display = 'none'; }} /><div className="p-2"><p className="truncate text-xs font-semibold text-slate-700 dark:text-slate-200">{item.title}</p></div><button onClick={async () => { if (!(await confirm({ title: 'Hapus foto galeri', message: `Hapus foto "${item.title}"?`, danger: true, confirmLabel: 'Hapus' }))) return; try { await classData.removeGalleryItem(item.id); } catch { notify('Gagal menghapus foto galeri.'); } }} className="absolute right-2 top-2 rounded-lg bg-white/90 p-1.5 text-red-500 opacity-0 shadow transition-opacity group-hover:opacity-100"><Trash2 className="h-4 w-4" /></button></div>)}</div>
+                <div className="grid gap-3 sm:grid-cols-2"><div><label className="mb-1 block text-xs font-medium text-slate-500">Judul</label><input value={galleryTitle} onChange={(event) => setGalleryTitle(event.target.value)} placeholder="Contoh: Kegiatan Projek P5" className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-sm text-slate-800 dark:text-slate-200 outline-none" /></div><div><label className="mb-1 block text-xs font-medium text-slate-500">URL Gambar</label><input value={galleryImageUrl} onChange={(event) => setGalleryImageUrl(event.target.value)} placeholder="https://contoh.sch.id/kegiatan.jpg" className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-sm text-slate-800 dark:text-slate-200 outline-none" /></div><div><label className="mb-1 block text-xs font-medium text-slate-500">Kelas</label><select value={galleryClassId || classData.classId || ''} onChange={(event) => setGalleryClassId(event.target.value)} className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-sm text-slate-800 dark:text-slate-200 outline-none">{classData.classes.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.academicYear}{item.id === classData.classId ? ' (kelas ini)' : ''}</option>)}</select></div><div><label className="mb-1 block text-xs font-medium text-slate-500">Keterangan (opsional)</label><input value={galleryDescription} onChange={(event) => setGalleryDescription(event.target.value)} placeholder="Deskripsi singkat kegiatan" className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-sm text-slate-800 dark:text-slate-200 outline-none" /></div></div>
+                <div className="mt-3 flex flex-wrap gap-3"><button disabled={!galleryTitle.trim() || !galleryImageUrl.trim()} onClick={async () => { try { await classData.addGalleryItem({ title: galleryTitle, imageUrl: galleryImageUrl, description: galleryDescription, classId: galleryClassId || classData.classId }); setGalleryTitle(''); setGalleryImageUrl(''); setGalleryDescription(''); notify('Foto galeri berhasil ditambahkan.'); } catch (error) { notify(error instanceof Error ? error.message : 'Gagal menambah foto galeri.'); } }} className="flex items-center gap-2 rounded-lg bg-pink-600 px-4 py-2 font-medium text-white transition-colors hover:bg-pink-700 disabled:opacity-50"><Plus className="h-4 w-4" /> Tambah Foto</button>{galleryImageUrl && <img src={galleryImageUrl} alt="Pratinjau galeri" className="h-10 w-10 rounded-lg object-cover" onError={(event) => { event.currentTarget.style.display = 'none'; }} />}</div>
+                <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">{classData.galleryItems.length === 0 ? <p className="col-span-full py-3 text-center text-sm text-slate-400">Belum ada foto galeri.</p> : classData.galleryItems.map((item) => <div key={item.id} className="group relative overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700"><img src={item.imageUrl} alt={item.title} className="aspect-square w-full object-cover" onError={(event) => { event.currentTarget.style.display = 'none'; }} /><div className="p-2"><p className="truncate text-xs font-semibold text-slate-700 dark:text-slate-200">{item.title}</p>{!item.classId && <p className="mt-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">Belum ber-kelas — tidak tampil di publik</p>}<select value={item.classId || ''} onChange={async (event) => { try { await classData.updateGalleryClass(item.id, event.target.value || null); notify('Kelas foto galeri ditetapkan.'); } catch (error) { notify(error instanceof Error ? error.message : 'Gagal menetapkan kelas galeri.'); } }} title="Kelas pemilik foto" className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-600 bg-transparent px-1.5 py-1 text-[11px] text-slate-700 dark:text-slate-200 outline-none"><option value="">Belum ber-kelas</option>{classData.classes.map((cls) => <option key={cls.id} value={cls.id}>{cls.name}</option>)}</select></div><button onClick={async () => { if (!(await confirm({ title: 'Hapus foto galeri', message: `Hapus foto "${item.title}"?`, danger: true, confirmLabel: 'Hapus' }))) return; try { await classData.removeGalleryItem(item.id); } catch { notify('Gagal menghapus foto galeri.'); } }} className="absolute right-2 top-2 rounded-lg bg-white/90 p-1.5 text-red-500 opacity-0 shadow transition-opacity group-hover:opacity-100"><Trash2 className="h-4 w-4" /></button></div>)}</div>
               </div>
 
               <div id="settings-homeroom-photo" className={`${settingsView === 'landing' ? '' : 'hidden '}bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 scroll-mt-6`}>
@@ -3746,7 +3774,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                 <div className="grid sm:grid-cols-[1fr_1fr_auto] gap-3 items-end mb-5">
                   <div><label className="block text-xs font-medium text-slate-500 mb-1">Jabatan</label><input value={officerRole} onChange={(event) => setOfficerRole(event.target.value)} placeholder="Contoh: Ketua Kelas" className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-sm text-slate-800 dark:text-slate-200 outline-none focus:ring-2 focus:ring-blue-500" /></div>
                   <div><label className="block text-xs font-medium text-slate-500 mb-1">Siswa Aktif</label><select value={officerStudentId} onChange={(event) => setOfficerStudentId(event.target.value)} className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-sm text-slate-800 dark:text-slate-200 outline-none focus:ring-2 focus:ring-blue-500">{classData.students.filter((student) => student.status === 'Aktif').map((student) => <option key={student.id} value={student.id}>{student.name} — {student.nisn}</option>)}</select></div>
-                  <button disabled={!officerRole.trim() || !officerStudentId} onClick={async () => { try { await classData.saveClassOfficer(officerStudentId, officerRole); notify('Pengurus kelas berhasil disimpan.'); } catch (error) { notify(error instanceof Error ? error.message : 'Gagal menyimpan pengurus kelas.'); } }} className="flex justify-center items-center gap-2 bg-emerald-600 disabled:opacity-50 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg font-medium text-sm transition-colors"><Save className="h-4 w-4" /> Simpan</button>
+                  <button disabled={!officerRole.trim() || !officerStudentId} onClick={async () => { try { await classData.saveClassOfficer(officerStudentId, officerRole, classData.classId); notify('Pengurus kelas berhasil disimpan.'); } catch (error) { notify(error instanceof Error ? error.message : 'Gagal menyimpan pengurus kelas.'); } }} className="flex justify-center items-center gap-2 bg-emerald-600 disabled:opacity-50 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg font-medium text-sm transition-colors"><Save className="h-4 w-4" /> Simpan</button>
                 </div>
                 <div className="space-y-2">
                   {classData.officers.length === 0 ? <p className="py-4 text-center text-sm text-slate-400">Belum ada pengurus kelas.</p> : classData.officers.map((officer) => <div key={officer.id} className="flex items-center gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/40 px-4 py-3"><div className="h-9 w-9 shrink-0 rounded-full bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 grid place-items-center font-bold">{officer.name.slice(0, 1)}</div><div className="min-w-0 flex-1"><p className="font-semibold text-sm text-slate-800 dark:text-slate-100 truncate">{officer.name}</p><p className="text-xs text-slate-500 dark:text-slate-400">{officer.role}</p></div><button onClick={() => { setOfficerRole(officer.role); setOfficerStudentId(officer.userId); }} className="p-2 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/30 rounded-lg" title="Ubah penugasan"><Edit2 className="h-4 w-4" /></button><button onClick={async () => { if (!(await confirm({ title: 'Hapus jabatan', message: `Hapus jabatan ${officer.role}?`, danger: true, confirmLabel: 'Hapus' }))) return; try { await classData.removeClassOfficer(officer.id); } catch { notify('Gagal menghapus pengurus kelas.'); } }} className="p-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg" title="Hapus jabatan"><Trash2 className="h-4 w-4" /></button></div>)}
@@ -3784,8 +3812,14 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
               <div id="settings-announcements" className={`${settingsView === 'landing' ? '' : 'hidden '}bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700`}>
                 <h3 className="text-lg font-bold text-slate-800 dark:text-slate-100 mb-4 border-b border-slate-100 dark:border-slate-700 pb-2">Mading Pengumuman</h3>
                 
-                <div className="mb-6 flex gap-3 items-end">
-                  <div className="w-1/4">
+                {(classData.announcements.some((ann) => ann.isSeed) || classData.agenda.some((item) => item.isSeed)) && (
+                  <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 dark:border-amber-900/50 dark:bg-amber-950/30">
+                    <p className="text-xs text-amber-800 dark:text-amber-200">Ada data contoh bawaan lama yang dikenali sistem. Data itu tidak tampil di publik dan hanya dihapus bila Mas menekan tombol ini.</p>
+                    <button onClick={handleCleanupSeed} className="shrink-0 rounded-lg bg-amber-600 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-amber-700">Hapus data contoh lama</button>
+                  </div>
+                )}
+                <div className="mb-6 flex flex-wrap gap-3 items-end">
+                  <div className="w-1/5 min-w-28">
                     <label className="block text-xs font-medium text-slate-500 mb-1">Tipe</label>
                     <select value={newAnnType} onChange={e => setNewAnnType(e.target.value as any)} className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-slate-800 dark:text-slate-200 outline-none">
                       <option value="INFO">INFO</option>
@@ -3798,6 +3832,18 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                     <input type="text" value={newAnnText} onChange={e => setNewAnnText(e.target.value)} placeholder="Tulis pengumuman baru..." className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-4 py-2 text-slate-800 dark:text-slate-200 outline-none" />
                   </div>
                   <div>
+                    <label className="block text-xs font-medium text-slate-500 mb-1">Tujuan</label>
+                    <select value={newAnnTarget} onChange={e => setNewAnnTarget(e.target.value)} className="rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-slate-800 dark:text-slate-200 outline-none">
+                      <option value="">Kelas ini{classData.selectedClass ? ` (${classData.selectedClass})` : ''}</option>
+                      <option value="sekolah">Semua kelas (sekolah)</option>
+                      {classData.classes.filter((item) => item.id !== classData.classId).map((item) => <option key={item.id} value={item.id}>{item.name} · {item.academicYear}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-500 mb-1">Mulai Berlaku (opsional)</label>
+                    <input type="date" value={newAnnValidFrom} onChange={e => setNewAnnValidFrom(e.target.value)} className="rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-slate-800 dark:text-slate-200 outline-none" />
+                  </div>
+                  <div>
                     <label className="block text-xs font-medium text-slate-500 mb-1">Berlaku Sampai (opsional)</label>
                     <input type="date" value={newAnnDate} onChange={e => setNewAnnDate(e.target.value)} className="rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-slate-800 dark:text-slate-200 outline-none" />
                   </div>
@@ -3805,7 +3851,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                     <Plus className="h-5 w-5" />
                   </button>
                 </div>
-                <p className="-mt-3 mb-6 text-xs text-slate-400">Pengumuman bertanggal menampilkan tanggalnya di bilah info beranda dan otomatis berhenti tampil sesudah tanggal itu lewat. Kosongkan bila pengumuman berlaku tanpa batas.</p>
+                <p className="-mt-3 mb-6 text-xs text-slate-400">Pengumuman kelas hanya tampil di halaman kelas tujuannya; pengumuman sekolah tampil di semua kelas. Di luar rentang tanggal berlakunya pengumuman tidak tampil di publik. Kosongkan tanggal bila berlaku tanpa batas.</p>
 
                 <div className="space-y-2">
                   {classData.announcements.map(ann => (
@@ -3819,9 +3865,20 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                         {isAnnouncementExpired(ann.date) && (
                           <span className="text-xs font-bold px-2 py-1 rounded bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300">Kedaluwarsa — tidak tampil di beranda</span>
                         )}
+                        <span className="text-xs font-semibold px-2 py-1 rounded bg-violet-100 text-violet-800 dark:bg-violet-950/50 dark:text-violet-200">{ann.scope === 'sekolah' ? 'Sekolah · semua kelas' : ann.classId ? `Kelas ${classData.classes.find((item) => item.id === ann.classId)?.name || ''}` : 'Belum ber-kelas — tidak tampil di publik'}</span>
+                        {ann.isSeed && <span className="text-xs font-bold px-2 py-1 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">Data contoh lama</span>}
+                        {formatAnnouncementDate(ann.validFrom) && (
+                          <span className="text-xs font-semibold px-2 py-1 rounded bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200">mulai {formatAnnouncementDate(ann.validFrom)}</span>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <input type="date" value={ann.date ?? ''} onChange={e => handleAnnouncementDateChange(ann.id, e.target.value)} title="Tanggal berlaku terakhir pengumuman (kosongkan = tanpa batas)" className="rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-2 py-1.5 text-xs text-slate-700 dark:text-slate-200 outline-none" />
+                        <select value={ann.scope === 'sekolah' ? 'sekolah' : (ann.classId || '')} onChange={e => handleAnnouncementPatch(ann.id, e.target.value === 'sekolah' ? { scope: 'sekolah', classId: null } : { scope: 'kelas', classId: e.target.value || null }, 'Tujuan pengumuman ditetapkan.')} title="Tujuan pengumuman" className="rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-2 py-1.5 text-xs text-slate-700 dark:text-slate-200 outline-none">
+                          <option value="">Belum ber-kelas</option>
+                          <option value="sekolah">Semua kelas (sekolah)</option>
+                          {classData.classes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                        </select>
+                        <input type="date" value={ann.validFrom ?? ''} onChange={e => handleAnnouncementPatch(ann.id, { validFrom: e.target.value || null }, 'Tanggal mulai berlaku disimpan.')} title="Tanggal mulai berlaku (kosongkan = langsung berlaku)" className="rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-2 py-1.5 text-xs text-slate-700 dark:text-slate-200 outline-none" />
+                        <input type="date" value={ann.date ?? ''} onChange={e => handleAnnouncementPatch(ann.id, { validUntil: e.target.value || null }, 'Tanggal berlaku terakhir disimpan.')} title="Tanggal berlaku terakhir pengumuman (kosongkan = tanpa batas)" className="rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-2 py-1.5 text-xs text-slate-700 dark:text-slate-200 outline-none" />
                         <button onClick={() => classData.removeAnnouncement(ann.id)} className="text-red-500 hover:bg-red-50 p-1.5 rounded-md transition-colors">
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -3837,8 +3894,14 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                 
                 <div className="mb-6 flex gap-3 items-end">
                   <div className="w-1/4">
-                    <label className="block text-xs font-medium text-slate-500 mb-1">Tanggal (misal: 15 Okt)</label>
-                    <input type="text" value={newAgendaDate} onChange={e => setNewAgendaDate(e.target.value)} placeholder="ex: 12 Nov" className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-slate-800 dark:text-slate-200 outline-none" />
+                    <label className="block text-xs font-medium text-slate-500 mb-1">Tanggal</label>
+                    <input type="date" value={newAgendaDate} onChange={e => setNewAgendaDate(e.target.value)} className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-slate-800 dark:text-slate-200 outline-none" />
+                  </div>
+                  <div className="w-1/5">
+                    <label className="block text-xs font-medium text-slate-500 mb-1">Kelas</label>
+                    <select value={agendaClassId || classData.classId || ''} onChange={e => setAgendaClassId(e.target.value)} className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-3 py-2 text-slate-800 dark:text-slate-200 outline-none">
+                      {classData.classes.map((item) => <option key={item.id} value={item.id}>{item.name}{item.id === classData.classId ? ' (kelas ini)' : ''}</option>)}
+                    </select>
                   </div>
                   <div className="flex-1">
                     <label className="block text-xs font-medium text-slate-500 mb-1">Judul Agenda</label>
@@ -3857,15 +3920,21 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                   {classData.agenda.map(item => (
                     <div key={item.id} className="flex items-center justify-between p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50">
                       <div className="flex items-center gap-4">
-                        <span className="font-bold text-sm text-blue-600 dark:text-blue-400 w-12">{item.date}</span>
+                        <span className="font-bold text-sm text-blue-600 dark:text-blue-400 min-w-20">{formatAnnouncementDate(item.resolvedDate) || item.date}</span>
                         <div>
                           <p className="text-sm font-medium text-slate-700 dark:text-slate-200">{item.title}</p>
-                          <p className="text-xs text-slate-500">{item.type}</p>
+                          <p className="text-xs text-slate-500">{item.type}{!item.classId ? ' · Belum ber-kelas — tidak tampil di publik' : ''}{!item.resolvedDate ? ' · Tanggal lama tak pasti' : ''}{item.isSeed ? ' · Data contoh lama' : ''}</p>
                         </div>
                       </div>
-                      <button onClick={() => classData.removeAgenda(item.id)} className="text-red-500 hover:bg-red-50 p-1.5 rounded-md transition-colors">
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <select value={item.classId || ''} onChange={async (e) => { try { await classData.updateAgendaClass(item.id, e.target.value || null); notify('Kelas agenda ditetapkan.'); } catch (error) { notify(error instanceof Error ? error.message : 'Gagal menetapkan kelas agenda.'); } }} title="Kelas pemilik agenda" className="rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent px-2 py-1.5 text-xs text-slate-700 dark:text-slate-200 outline-none">
+                          <option value="">Belum ber-kelas</option>
+                          {classData.classes.map((cls) => <option key={cls.id} value={cls.id}>{cls.name}</option>)}
+                        </select>
+                        <button onClick={() => classData.removeAgenda(item.id)} className="text-red-500 hover:bg-red-50 p-1.5 rounded-md transition-colors">
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -5195,10 +5264,9 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                           <div>
                             <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Tanggal</label>
                             <input
-                              type="text"
+                              type="date"
                               value={newAgendaDate}
                               onChange={e => setNewAgendaDate(e.target.value)}
-                              placeholder="Contoh: 15 Okt, 20-22 Nov"
                               className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-blue-500 text-slate-800 dark:text-slate-100"
                             />
                           </div>
@@ -5236,7 +5304,8 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                                   id: '',
                                   date: newAgendaDate,
                                   title: newAgendaTitle,
-                                  type: newAgendaType
+                                  type: newAgendaType,
+                                  classId: agendaClassId || classData.classId
                                 });
                                 setNewAgendaDate('');
                                 setNewAgendaTitle('');
@@ -5261,12 +5330,14 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                             <div key={item.id} className="flex items-start justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-900/30 border border-slate-100 dark:border-slate-700 gap-2">
                               <div className="flex items-start gap-3">
                                 <div className="flex flex-col items-center justify-center text-blue-600 dark:text-blue-400 min-w-10 bg-blue-50 dark:bg-blue-950/40 p-1.5 rounded-lg">
-                                  <span className="text-[9px] font-bold uppercase">{item.date.split(' ')[1] || 'AGS'}</span>
-                                  <span className="text-lg font-extrabold leading-none">{item.date.split(' ')[0] || '1'}</span>
+                                  <span className="text-[9px] font-bold uppercase">{item.resolvedDate ? ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'][Number(item.resolvedDate.slice(5, 7)) - 1] : '?'}</span>
+                                  <span className="text-lg font-extrabold leading-none">{item.resolvedDate ? Number(item.resolvedDate.slice(8, 10)) : '–'}</span>
                                 </div>
                                 <div>
                                   <h4 className="font-semibold text-xs text-slate-800 dark:text-slate-200">{item.title}</h4>
                                   <span className="inline-block mt-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-400 uppercase">{item.type}</span>
+                                  {!item.classId && <span className="ml-1 inline-block mt-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200 uppercase">Belum ber-kelas</span>}
+                                  {!item.resolvedDate && <span className="ml-1 inline-block mt-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-400 uppercase">Tanggal lama: {item.date}</span>}
                                 </div>
                               </div>
                               <button

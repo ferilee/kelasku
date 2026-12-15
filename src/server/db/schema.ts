@@ -18,6 +18,13 @@ export const users = sqliteTable('users', {
   lastLocalLoginAt: text('last_local_login_at'),
   gender: text('gender', { enum: ['L', 'P'] }).notNull().default('L'),
   status: text('status', { enum: ['Aktif', 'Nonaktif'] }).notNull().default('Aktif'),
+  // W1 status siswa bermakna: why a student became Nonaktif and from which
+  // date (YYYY-MM-DD) they stopped being a student of the class. The
+  // effective date is the FIRST day they are no longer a student, so
+  // attendance on/after it must not exist or be counted. Both stay null
+  // for Aktif students; reactivating clears them.
+  statusReason: text('status_reason', { enum: ['mengundurkan_diri', 'pindah', 'lulus', 'lainnya'] }),
+  statusEffectiveDate: text('status_effective_date'),
   classId: integer('class_id'),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
 });

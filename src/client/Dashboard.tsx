@@ -53,6 +53,29 @@ function localDateValue() {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
+// W1 status siswa bermakna, mirroring the server rule: the effective date
+// is the first day the student is no longer a class member; a Nonaktif
+// student without one counts as inactive from today (Jakarta) onward.
+const STUDENT_STATUS_REASON_LABELS: Record<string, string> = {
+  mengundurkan_diri: 'Mengundurkan Diri',
+  pindah: 'Pindah',
+  lulus: 'Lulus',
+  lainnya: 'Lainnya',
+};
+
+function studentActiveOn(student: Student, date: string): boolean {
+  if (student.status === 'Aktif') return true;
+  if (student.statusEffectiveDate) return date < student.statusEffectiveDate;
+  return date < getJakartaDateValue();
+}
+
+function studentStatusDetail(student: Student): string | null {
+  if (student.status !== 'Nonaktif') return null;
+  const reason = student.statusReason ? STUDENT_STATUS_REASON_LABELS[student.statusReason] || student.statusReason : null;
+  const parts = [reason, student.statusEffectiveDate ? `sejak ${student.statusEffectiveDate}` : null].filter(Boolean);
+  return parts.length ? parts.join(' · ') : null;
+}
+
 function learningLevelTone(level: number | null | undefined) {
   if (!level) return 'bg-slate-100 text-slate-400 dark:bg-slate-700 dark:text-slate-400';
   if (level === 1) return 'bg-rose-100 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300';
@@ -837,6 +860,11 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
   const [manualName, setManualName] = useState('');
   const [manualGender, setManualGender] = useState<'L' | 'P'>('L');
   const [manualStatus, setManualStatus] = useState<'Aktif' | 'Nonaktif'>('Aktif');
+  const [manualStatusReason, setManualStatusReason] = useState('mengundurkan_diri');
+  const [manualStatusEffectiveDate, setManualStatusEffectiveDate] = useState('');
+  const [deactivatingStudent, setDeactivatingStudent] = useState<Student | null>(null);
+  const [deactivateReason, setDeactivateReason] = useState('mengundurkan_diri');
+  const [deactivateEffectiveDate, setDeactivateEffectiveDate] = useState('');
   const [manualClassId, setManualClassId] = useState('');
   const [showLearningProfileModal, setShowLearningProfileModal] = useState(false);
   const [selectedLearningStudent, setSelectedLearningStudent] = useState<Student | null>(null);
@@ -1858,7 +1886,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
               : r.status;
           });
           
-          classData.students.filter((student) => attendanceType !== 'jumat' || student.gender === 'L').forEach(s => {
+          classData.students.filter((student) => studentActiveOn(student, attendanceDate) && (attendanceType !== 'jumat' || student.gender === 'L')).forEach(s => {
             if (!map[s.id]) {
               map[s.id] = attendanceType === 'harian' ? 'Hadir' : 'Sholat';
             }
@@ -1882,7 +1910,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
     }
     setIsSavingAttendance(true);
     try {
-      const records = Object.entries(attendanceMap).filter(([studentId]) => attendanceType !== 'jumat' || classData.students.find((student) => student.id === studentId)?.gender === 'L').map(([studentId, status]) => ({
+      const records = Object.entries(attendanceMap).filter(([studentId]) => { const student = classData.students.find((item) => item.id === studentId); return !!student && studentActiveOn(student, attendanceDate) && (attendanceType !== 'jumat' || student.gender === 'L'); }).map(([studentId, status]) => ({
         studentId,
         status
       }));
@@ -1911,7 +1939,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
   };
 
   const handleMarkAllPrayerAbsent = async () => {
-    const targetStudents = classData.students.filter((student) => attendanceType !== 'jumat' || student.gender === 'L');
+    const targetStudents = classData.students.filter((student) => studentActiveOn(student, attendanceDate) && (attendanceType !== 'jumat' || student.gender === 'L'));
     const targetLabel = attendanceType === 'jumat' ? 'semua siswa laki-laki' : 'semua siswa';
     const attendanceLabel = attendanceType === 'harian' ? 'presensi harian' : attendanceType === 'dhuha' ? 'Sholat Dhuha' : attendanceType === 'dzuhur' ? 'Sholat Dzuhur' : 'Sholat Jumat';
     if (!targetStudents.length || !(await confirm({ title: 'Tandai presensi', message: `Jadikan ${targetLabel} berstatus Alfa untuk ${attendanceLabel}? Perubahan baru tersimpan setelah Anda menekan Simpan Presensi.`, danger: true, confirmLabel: 'Tandai Alfa' }))) return;
@@ -1928,7 +1956,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
       if (!res.ok) return;
       const map: Record<string, string> = {};
       (await res.json()).forEach((record: any) => { map[record.studentId] = record.status; });
-      classData.students.forEach((student) => { if (!map[student.id]) map[student.id] = 'Hadir'; });
+      classData.students.filter((student) => studentActiveOn(student, teachingAttendanceDate)).forEach((student) => { if (!map[student.id]) map[student.id] = 'Hadir'; });
       setTeachingAttendanceMap(map);
     };
     fetchTeachingAttendance().catch((error) => console.error('Error fetching teaching attendance:', error));
@@ -1942,7 +1970,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
     try {
       const res = await fetch('/api/attendance', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
         date: teachingAttendanceDate, type: 'mapel', subject: activeTeachingSubject, classId: classData.classId,
-        records: Object.entries(teachingAttendanceMap).map(([studentId, status]) => ({ studentId, status })),
+        records: Object.entries(teachingAttendanceMap).filter(([studentId]) => { const student = classData.students.find((item) => item.id === studentId); return !!student && studentActiveOn(student, teachingAttendanceDate); }).map(([studentId, status]) => ({ studentId, status })),
       }) });
       if (res.ok) {
         notify('Presensi pembelajaran berhasil disimpan.');
@@ -2210,12 +2238,39 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
     }
   };
 
+  // W1 explicit cleanup: count first, confirm with the exact number, then
+  // delete attendance rows on/after the effective date. Never automatic.
+  const handleDeleteAttendanceAfterEffective = async (student: Student) => {
+    try {
+      const countRes = await fetch(`/api/students/${student.id}/attendance-after-effective`);
+      const countData = await countRes.json().catch(() => null);
+      if (!countRes.ok) return notify(countData?.error || 'Gagal menghitung presensi yang akan dihapus.', 'error');
+      if (!countData.count) return notify(`Tidak ada presensi ${student.name} pada/sesudah ${countData.statusEffectiveDate}.`, 'success');
+      const isConfirmed = await confirm({
+        title: 'Hapus presensi sesudah tanggal efektif',
+        message: `Hapus ${countData.count} baris presensi ${student.name} pada/sesudah ${countData.statusEffectiveDate}? Presensi sebelum tanggal itu tetap tersimpan. Pastikan backup database sudah dibuat; tindakan ini tidak dapat dibatalkan.`,
+        danger: true,
+        confirmLabel: `Hapus ${countData.count} baris`,
+      });
+      if (!isConfirmed) return;
+      const res = await fetch(`/api/students/${student.id}/delete-attendance-after-effective`, { method: 'POST' });
+      const result = await res.json().catch(() => null);
+      if (!res.ok) return notify(result?.error || 'Gagal menghapus presensi.', 'error');
+      notify(`${result.deleted} baris presensi ${student.name} sesudah tanggal efektif berhasil dihapus.`, 'success');
+    } catch (error) {
+      console.error('Gagal menghapus presensi sesudah tanggal efektif:', error);
+      notify('Terjadi kesalahan saat menghapus presensi.', 'error');
+    }
+  };
+
   const openStudentEditor = (student: Student) => {
     setManualNisn(student.nisn);
     setManualRuasUsername(student.ruasUsername || '');
     setManualName(student.name);
     setManualGender(student.gender);
     setManualStatus(student.status);
+    setManualStatusReason(student.statusReason || 'mengundurkan_diri');
+    setManualStatusEffectiveDate(student.statusEffectiveDate || '');
     setManualClassId(student.classId || classData.classId || '');
     setEditingStudent(student);
     setShowAddModal(true);
@@ -2252,6 +2307,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
 
   const filteredAttendanceStudents = classData.students
     .filter(student => {
+      if (!studentActiveOn(student, attendanceDate)) return false;
       if (attendanceType === 'jumat' && student.gender !== 'L') return false;
       const matchSearch = student.name.toLowerCase().includes(attendanceSearch.toLowerCase()) || student.nisn.includes(attendanceSearch);
       const matchGender = attendanceGenderFilter === 'all' || student.gender === attendanceGenderFilter;
@@ -3948,13 +4004,18 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                             <p className="truncate font-bold text-slate-800 dark:text-slate-100">{student.name}</p>
                             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">NISN {student.nisn} · {student.gender}</p>
                           </div>
-                          <span className={`shrink-0 rounded-full px-2 py-1 text-[11px] font-bold ${student.status === 'Aktif' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'}`}>
-                            {student.status}
+                          <span className="shrink-0 text-right">
+                            <span className={`rounded-full px-2 py-1 text-[11px] font-bold ${student.status === 'Aktif' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'}`}>
+                              {student.status}
+                            </span>
+                            {studentStatusDetail(student) && <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">{studentStatusDetail(student)}</span>}
                           </span>
                         </div>
                         <div className="mt-3 flex flex-wrap gap-2">
                           {canViewLearningProfiles && <button type="button" onClick={() => loadLearningProfile(student)} className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 px-3 py-2 text-xs font-bold text-violet-700 hover:bg-violet-50 dark:border-violet-800 dark:text-violet-300 dark:hover:bg-violet-950/30"><FileText className="h-3.5 w-3.5" /> Profil belajar</button>}
                           {canManageStudents && <button type="button" onClick={() => openStudentEditor(student)} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-300 dark:hover:bg-blue-950/30"><Edit2 className="h-3.5 w-3.5" /> Ubah data</button>}
+                          {canManageStudents && student.status === 'Aktif' && <button type="button" onClick={() => { setDeactivateReason('mengundurkan_diri'); setDeactivateEffectiveDate(localDateValue()); setDeactivatingStudent(student); }} className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 px-3 py-2 text-xs font-bold text-amber-700 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300 dark:hover:bg-amber-950/30"><Ban className="h-3.5 w-3.5" /> Nonaktifkan</button>}
+                          {canManageStudents && student.status === 'Nonaktif' && <button type="button" onClick={() => handleDeleteAttendanceAfterEffective(student)} className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/30"><Trash2 className="h-3.5 w-3.5" /> Hapus presensi sesudah tanggal efektif</button>}
                         </div>
                       </article>
                     ))
@@ -3986,6 +4047,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                           <span className={`px-2 py-1 rounded text-xs font-semibold ${student.status === 'Aktif' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'}`}>
                             {student.status}
                           </span>
+                          {studentStatusDetail(student) && <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">{studentStatusDetail(student)}</span>}
                         </td>
                         {canManageStudents && <td className="px-6 py-4 text-right">
                           <button onClick={() => handleResetPassword(student.name)} className="text-slate-400 hover:text-amber-500 p-1 mr-1" title="Reset Password"><Key className="h-4 w-4" /></button>
@@ -3996,19 +4058,20 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                           >
                             <Edit2 className="h-4 w-4" />
                           </button>
-                          <button 
-                            onClick={async () => {
-                              const isConfirmed = await confirm({ title: 'Nonaktifkan siswa', message: `Nonaktifkan ${student.name}? Data presensi, nilai, sikap, dan prestasi tetap tersimpan.`, confirmLabel: 'Nonaktifkan' });
-                              if (isConfirmed) {
-                                await classData.removeStudent(student.id);
-                                notify('Status siswa berhasil diubah menjadi Nonaktif.');
-                              }
-                            }}
+                          {student.status === 'Aktif' && <button
+                            onClick={() => { setDeactivateReason('mengundurkan_diri'); setDeactivateEffectiveDate(localDateValue()); setDeactivatingStudent(student); }}
                             className="text-slate-400 hover:text-amber-500 p-1 ml-1"
                             title="Nonaktifkan siswa"
                           >
                             <Ban className="h-4 w-4" />
-                          </button>
+                          </button>}
+                          {student.status === 'Nonaktif' && <button
+                            onClick={() => handleDeleteAttendanceAfterEffective(student)}
+                            className="text-slate-400 hover:text-rose-500 p-1 ml-1"
+                            title="Hapus presensi sesudah tanggal efektif"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>}
                           <button
                             onClick={async () => {
                               const isConfirmed = await confirm({ title: 'Hapus permanen siswa', message: `Hapus permanen ${student.name}? Tindakan ini tidak dapat dibatalkan dan hanya tersedia bila siswa belum memiliki riwayat data.`, danger: true, confirmLabel: 'Hapus permanen' });
@@ -4323,7 +4386,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                 <div><p className="text-xs font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400">Mode Mengajar</p><h3 className="mt-1 text-xl font-bold text-slate-800 dark:text-slate-100">Presensi Mapel</h3><p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{activeTeachingSubject} · {classData.selectedClass}</p></div>
                 <input type="date" value={teachingAttendanceDate} onChange={(event) => setTeachingAttendanceDate(event.target.value)} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100" />
               </div>
-              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800"><div className="block w-0 min-w-full max-w-full h-[60vh] overflow-x-auto overflow-y-scroll overscroll-contain touch-pan-x touch-pan-y [-webkit-overflow-scrolling:touch] md:h-auto md:overflow-visible"><table className="w-full min-w-0 text-left text-sm text-slate-600 dark:text-slate-300 md:min-w-[620px]"><thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-700/95"><tr><th className="px-5 py-4">Nama Siswa</th><th className="px-5 py-4">L/P</th><th className="px-5 py-4 text-center">Status Kehadiran</th></tr></thead><tbody>{classData.students.map((student) => { const status = teachingAttendanceMap[student.id] || 'Hadir'; return <tr key={student.id} className="border-t border-slate-100 dark:border-slate-700"><td className="px-5 py-3 font-medium">{student.name}</td><td className="px-5 py-3 text-xs">{student.gender}</td><td className="px-5 py-3"><div className="flex min-w-max justify-center gap-2">{(['Hadir', 'Sakit', 'Izin', 'Alfa'] as const).map((option) => <button key={option} onClick={() => setTeachingAttendanceMap((current) => ({ ...current, [student.id]: option }))} className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${status === option ? option === 'Hadir' ? 'border-emerald-200 bg-emerald-100 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400' : option === 'Sakit' ? 'border-amber-200 bg-amber-100 text-amber-700 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-400' : option === 'Izin' ? 'border-blue-200 bg-blue-100 text-blue-700 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-400' : 'border-rose-200 bg-rose-100 text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-400' : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'}`}>{option}</button>)}</div></td></tr>; })}</tbody></table></div></div>
+              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800"><div className="block w-0 min-w-full max-w-full h-[60vh] overflow-x-auto overflow-y-scroll overscroll-contain touch-pan-x touch-pan-y [-webkit-overflow-scrolling:touch] md:h-auto md:overflow-visible"><table className="w-full min-w-0 text-left text-sm text-slate-600 dark:text-slate-300 md:min-w-[620px]"><thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-700/95"><tr><th className="px-5 py-4">Nama Siswa</th><th className="px-5 py-4">L/P</th><th className="px-5 py-4 text-center">Status Kehadiran</th></tr></thead><tbody>{classData.students.filter((student) => studentActiveOn(student, teachingAttendanceDate)).map((student) => { const status = teachingAttendanceMap[student.id] || 'Hadir'; return <tr key={student.id} className="border-t border-slate-100 dark:border-slate-700"><td className="px-5 py-3 font-medium">{student.name}</td><td className="px-5 py-3 text-xs">{student.gender}</td><td className="px-5 py-3"><div className="flex min-w-max justify-center gap-2">{(['Hadir', 'Sakit', 'Izin', 'Alfa'] as const).map((option) => <button key={option} onClick={() => setTeachingAttendanceMap((current) => ({ ...current, [student.id]: option }))} className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${status === option ? option === 'Hadir' ? 'border-emerald-200 bg-emerald-100 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400' : option === 'Sakit' ? 'border-amber-200 bg-amber-100 text-amber-700 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-400' : option === 'Izin' ? 'border-blue-200 bg-blue-100 text-blue-700 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-400' : 'border-rose-200 bg-rose-100 text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-400' : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'}`}>{option}</button>)}</div></td></tr>; })}</tbody></table></div></div>
                <div className="flex justify-end scroll-mb-40"><button onClick={handleSaveTeachingAttendance} disabled={isSavingTeachingAttendance} className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-3 text-sm font-bold text-white transition-colors hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60 sm:w-auto"><Save className="h-5 w-5" /> {isSavingTeachingAttendance ? 'Menyimpan…' : 'Simpan Presensi'}</button></div>
             </div>
           )}
@@ -5436,6 +5499,51 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
           </div>
         </div>
       )}
+      {/* Deactivate Student Modal (W1: reason + effective date) */}
+      {deactivatingStudent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div onClick={() => setDeactivatingStudent(null)} className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm transition-opacity"></div>
+          <div className="bg-white dark:bg-slate-800 w-full max-w-md rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-700 z-10 animate-in zoom-in-95 duration-200 relative" role="dialog" aria-modal="true" aria-labelledby="deactivate-student-title">
+            <button onClick={() => setDeactivatingStudent(null)} className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors">
+              <X className="h-5 w-5" />
+            </button>
+            <h3 id="deactivate-student-title" className="text-xl font-bold text-slate-800 dark:text-slate-100 mb-2">Nonaktifkan Siswa</h3>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+              Nonaktifkan {deactivatingStudent.name}? Data presensi, nilai, sikap, dan prestasi sebelum tanggal efektif tetap tersimpan. Mulai tanggal efektif, siswa tidak lagi muncul di presensi dan hitungan kelas.
+            </p>
+            <form onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                await classData.removeStudent(deactivatingStudent.id, deactivateReason, deactivateEffectiveDate || undefined);
+                notify('Status siswa berhasil diubah menjadi Nonaktif.', 'success');
+                setDeactivatingStudent(null);
+              } catch (error) {
+                notify(error instanceof Error ? error.message : 'Gagal menonaktifkan siswa.', 'error');
+              }
+            }} className="space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Alasan</label>
+                <select value={deactivateReason} onChange={(e) => setDeactivateReason(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl px-4 py-3 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all cursor-pointer">
+                  <option value="mengundurkan_diri">Mengundurkan Diri</option>
+                  <option value="pindah">Pindah</option>
+                  <option value="lulus">Lulus</option>
+                  <option value="lainnya">Lainnya</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Tanggal Efektif</label>
+                <input type="date" value={deactivateEffectiveDate} onChange={(e) => setDeactivateEffectiveDate(e.target.value)} required className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl px-4 py-3 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all" />
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Hari pertama siswa tidak lagi menjadi anggota kelas. Presensi pada/sesudah tanggal ini tidak dihitung; penghapusannya tindakan terpisah sesudah backup.</p>
+              </div>
+              <div className="flex gap-3 pt-4">
+                <button type="button" onClick={() => setDeactivatingStudent(null)} className="flex-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 font-bold py-3 rounded-xl transition-all">Batal</button>
+                <button type="submit" className="flex-1 bg-amber-600 hover:bg-amber-700 text-white font-bold py-3 rounded-xl transition-all">Nonaktifkan</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Add Student Modal */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -5471,6 +5579,8 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                     name: manualName,
                     gender: manualGender,
                     status: manualStatus,
+                    statusReason: manualStatus === 'Nonaktif' ? manualStatusReason as Student['statusReason'] : null,
+                    statusEffectiveDate: manualStatus === 'Nonaktif' && manualStatusEffectiveDate ? manualStatusEffectiveDate : null,
                     classId: manualClassId,
                   });
                   notify('Siswa berhasil diperbarui!', 'success');
@@ -5482,6 +5592,8 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                     name: manualName,
                     gender: manualGender,
                     status: manualStatus,
+                    statusReason: manualStatus === 'Nonaktif' ? manualStatusReason as Student['statusReason'] : null,
+                    statusEffectiveDate: manualStatus === 'Nonaktif' && manualStatusEffectiveDate ? manualStatusEffectiveDate : null,
                     classId: manualClassId,
                   });
                   notify('Siswa berhasil ditambahkan!', 'success');
@@ -5577,6 +5689,25 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                   </select>
                 </div>
               </div>
+
+              {manualStatus === 'Nonaktif' && (
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Alasan Nonaktif</label>
+                    <select value={manualStatusReason} onChange={(e) => setManualStatusReason(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl px-4 py-3 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all cursor-pointer">
+                      <option value="mengundurkan_diri">Mengundurkan Diri</option>
+                      <option value="pindah">Pindah</option>
+                      <option value="lulus">Lulus</option>
+                      <option value="lainnya">Lainnya</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Tanggal Efektif</label>
+                    <input type="date" value={manualStatusEffectiveDate} onChange={(e) => setManualStatusEffectiveDate(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl px-4 py-3 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all" />
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Hari pertama siswa tidak lagi menjadi anggota kelas.</p>
+                  </div>
+                </div>
+              )}
 
               <div className="flex gap-3 pt-4">
                 <button 

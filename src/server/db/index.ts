@@ -408,6 +408,8 @@ function addColumnIfMissing(table: string, column: string, definition: string) {
 addColumnIfMissing('users', 'class_id', 'class_id INTEGER REFERENCES classes(id)');
 addColumnIfMissing('users', 'ruas_username', 'ruas_username TEXT');
 addColumnIfMissing('users', 'last_local_login_at', 'last_local_login_at TEXT');
+addColumnIfMissing('users', 'status_reason', 'status_reason TEXT');
+addColumnIfMissing('users', 'status_effective_date', 'status_effective_date TEXT');
 addColumnIfMissing('student_login_events', 'link_method', 'link_method TEXT');
 addColumnIfMissing('announcements', 'valid_until', 'valid_until TEXT');
 addColumnIfMissing('behavior_records', 'subject', 'subject TEXT');

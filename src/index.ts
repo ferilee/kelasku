@@ -3,7 +3,7 @@ import { serveStatic } from 'hono/bun';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { db } from './server/db';
 import { announcements, teachingAnnouncements, agenda, quotes, users, attendance, grades, subjects, classOfficers, assignments, assignmentClasses, submissions, schedules, attendanceReminderExceptions, scheduleChangeRequests, teachingJournals, behaviorRecords, achievements, pageSettings, galleryItems, classes, teachingAssignments, userRoles, studentCases, caseUpdates, studentActivitySessions, studentActivityLogs, studentLearningProfiles, studentLearningObservations, studentLearningCheckpoints, studentLearningInterventions, studentLearningInterventionMembers, studentLearningInterventionEvaluations, studentLoginEvents, ruasLinkAttempts } from './server/db/schema';
-import { eq, and, like, isNull, isNotNull, inArray, lt, ne, desc } from 'drizzle-orm';
+import { eq, and, like, isNull, isNotNull, inArray, lt, gte, ne, desc } from 'drizzle-orm';
 import { deleteObject, getStorageErrorCode, isRustFsReference, MAX_ASSIGNMENT_FILE_SIZE, MAX_SUBMISSION_FILE_SIZE, readObject, storageErrorResponse, uploadPdf } from './server/storage';
 
 const app = new Hono();
@@ -306,6 +306,59 @@ function jakartaTodayString(): string {
 // The fallback window is open only when a well-formed date is configured
 // and Jakarta's today has not passed it. An empty/invalid value closes the
 // window, so local student passwords die unless a date is deliberately set.
+// --- W1: status siswa bermakna -------------------------------------------
+// A Nonaktif student carries a reason and an effective date: the FIRST day
+// they are no longer a student of the class. Attendance on/after that date
+// must not be recorded or counted; history before it stays valid and keeps
+// showing in recaps covering that period. A Nonaktif student WITHOUT an
+// effective date (legacy rows deactivated before W1) is treated as inactive
+// from today (Jakarta) onward, so their recorded history is never silently
+// rewritten, but they no longer appear in today's attendance or counts.
+const STUDENT_STATUS_REASONS = new Set(['mengundurkan_diri', 'pindah', 'lulus', 'lainnya']);
+
+type StudentStatusFields = { status: string; statusReason?: string | null; statusEffectiveDate?: string | null };
+
+function isValidDateString(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split('-').map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day;
+}
+
+function studentActiveOn(student: StudentStatusFields, date: string): boolean {
+  if (student.status === 'Aktif') return true;
+  const effective = student.statusEffectiveDate;
+  if (effective && isValidDateString(effective)) return date < effective;
+  return date < jakartaTodayString();
+}
+
+// True when the student was a class member on at least one day of the
+// given month (YYYY-MM), so monthly recaps keep showing their history for
+// months before they left and drop them from later months entirely.
+function studentActiveInMonth(student: StudentStatusFields, month: string): boolean {
+  if (student.status === 'Aktif') return true;
+  const effective = student.statusEffectiveDate;
+  if (effective && isValidDateString(effective)) return effective > `${month}-01`;
+  return month < jakartaTodayString().slice(0, 7);
+}
+
+// Validates the status payload shared by create/update/deactivate.
+// Returns the columns to store, or an error message. Aktif always clears
+// reason + effective date; Nonaktif requires a known reason when one is
+// supplied and a real calendar date when an effective date is supplied.
+function resolveStudentStatusFields(body: any): { status: 'Aktif' | 'Nonaktif'; statusReason: 'mengundurkan_diri' | 'pindah' | 'lulus' | 'lainnya' | null; statusEffectiveDate: string | null } | { error: string } {
+  const status = body?.status === 'Nonaktif' ? 'Nonaktif' : body?.status === 'Aktif' || body?.status === undefined ? 'Aktif' : null;
+  if (!status) return { error: 'Status siswa tidak valid.' };
+  if (status === 'Aktif') return { status, statusReason: null, statusEffectiveDate: null };
+  const reasonRaw = body?.statusReason ?? body?.reason;
+  const reason = typeof reasonRaw === 'string' && reasonRaw.trim() ? reasonRaw.trim() : null;
+  if (reason !== null && !STUDENT_STATUS_REASONS.has(reason)) return { error: 'Alasan status siswa tidak valid.' };
+  const effectiveRaw = body?.statusEffectiveDate ?? body?.effectiveDate;
+  const effective = typeof effectiveRaw === 'string' && effectiveRaw.trim() ? effectiveRaw.trim() : null;
+  if (effective !== null && !isValidDateString(effective)) return { error: 'Tanggal efektif status harus tanggal yang valid (YYYY-MM-DD).' };
+  return { status, statusReason: reason as 'mengundurkan_diri' | 'pindah' | 'lulus' | 'lainnya' | null, statusEffectiveDate: effective };
+}
+
 function studentFallbackWindowOpen(): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(STUDENT_FALLBACK_UNTIL)) return false;
   return jakartaTodayString() <= STUDENT_FALLBACK_UNTIL;
@@ -1206,7 +1259,7 @@ app.get('/api/my-workspace', async (c) => {
       db.select().from(teachingAssignments).where(eq(teachingAssignments.teacherId, user.id)).orderBy(teachingAssignments.id),
       db.select().from(schedules).where(eq(schedules.teacherId, user.id)),
       db.select().from(classes), db.select().from(subjects),
-      db.select({ id: users.id, classId: users.classId }).from(users).where(eq(users.role, 'student')),
+      db.select({ id: users.id, classId: users.classId, status: users.status }).from(users).where(eq(users.role, 'student')),
       db.select().from(grades),
     ]);
     const subjectGroups = Array.from(new Map(assignmentsForTeacher.map((assignment) => [assignment.subjectId, assignment])).values()).map((firstAssignment) => {
@@ -1216,7 +1269,7 @@ app.get('/api/my-workspace', async (c) => {
         subjectId: firstAssignment.subjectId.toString(), subjectName: subject?.name || 'Mata pelajaran',
         classes: classAssignments.map((assignment) => {
           const classItem = classRows.find((item) => item.id === assignment.classId);
-          const studentIds = studentRows.filter((student) => student.classId === assignment.classId).map((student) => student.id);
+          const studentIds = studentRows.filter((student) => student.classId === assignment.classId && student.status === 'Aktif').map((student) => student.id);
           return {
             assignmentId: assignment.id.toString(), classId: assignment.classId.toString(), className: classItem?.name || 'Kelas', academicYear: assignment.academicYear,
             studentCount: studentIds.length,
@@ -1243,11 +1296,11 @@ app.get('/api/my-workspace', async (c) => {
 app.get('/api/classes', async (c) => {
   try {
     const classRows = await db.select().from(classes).orderBy(classes.academicYear, classes.name);
-    const studentRows = await db.select({ classId: users.classId }).from(users).where(eq(users.role, 'student'));
+    const studentRows = await db.select({ classId: users.classId, status: users.status }).from(users).where(eq(users.role, 'student'));
     return c.json(classRows.map((item) => ({
       id: item.id.toString(), name: item.name, academicYear: item.academicYear, status: item.status,
       homeroomTeacherId: item.homeroomTeacherId?.toString() || null,
-      studentCount: studentRows.filter((student) => student.classId === item.id).length,
+      studentCount: studentRows.filter((student) => student.classId === item.id && student.status === 'Aktif').length,
     })));
   } catch (err: any) { return c.json({ error: err.message }, 500); }
 });
@@ -1592,6 +1645,8 @@ app.get('/api/class-data', async (c) => {
       name: s.name,
       gender: s.gender as 'L' | 'P',
       status: s.status as 'Aktif' | 'Nonaktif',
+      statusReason: s.statusReason ?? null,
+      statusEffectiveDate: s.statusEffectiveDate ?? null,
       classId: s.classId?.toString() || null,
       className: currentClass.name,
       academicYear: currentClass.academicYear,
@@ -1633,7 +1688,7 @@ app.get('/api/class-data', async (c) => {
     const stats = {
       attendance: attendanceAverage === null ? '—' : `${attendanceAverage.toFixed(1)}%`,
       averageGrade: gradeAverage === null ? '—' : gradeAverage.toFixed(1),
-      totalStudents: studentList.length.toString()
+      totalStudents: activeStudentIds.size.toString()
     };
 
     return c.json({
@@ -2106,13 +2161,17 @@ app.post('/api/students', async (c) => {
     if (!Number.isInteger(classId) || !classItem.length) return c.json({ error: 'Kelas tujuan tidak valid.' }, 400);
     const ruasUsername = await resolveRuasUsernameForSave(body.ruasUsername);
     if ('error' in ruasUsername) return c.json({ error: ruasUsername.error }, 409);
+    const statusFields = resolveStudentStatusFields(body);
+    if ('error' in statusFields) return c.json({ error: statusFields.error }, 400);
     await db.insert(users).values({
       name: body.name,
       role: 'student',
       identifier: body.nisn || ('10' + Math.floor(Math.random() * 1000000)),
       passwordHash: '123456',
       gender: body.gender || 'L',
-      status: body.status || 'Aktif',
+      status: statusFields.status,
+      statusReason: statusFields.statusReason,
+      statusEffectiveDate: statusFields.statusEffectiveDate,
       classId,
       ruasUsername: ruasUsername.value,
     });
@@ -2122,12 +2181,20 @@ app.post('/api/students', async (c) => {
   }
 });
 
-// Keep student history intact by marking a student as inactive instead of deleting it.
+// Keep student history intact by marking a student as inactive instead of
+// deleting it. The body may carry the reason and the effective date (the
+// first day the student is no longer a class member); without them the
+// student is simply Nonaktif from today onward. Attendance rows are never
+// touched here — removing post-effective rows is a separate explicit
+// action below, run by the teacher after a backup.
 app.delete('/api/students/:id', async (c) => {
   try {
     const id = parseInt(c.req.param('id'));
+    const body = await c.req.json().catch(() => ({}));
+    const statusFields = resolveStudentStatusFields({ ...body, status: 'Nonaktif' });
+    if ('error' in statusFields) return c.json({ error: statusFields.error }, 400);
     const result = await db.update(users)
-      .set({ status: 'Nonaktif' })
+      .set({ status: 'Nonaktif', statusReason: statusFields.statusReason, statusEffectiveDate: statusFields.statusEffectiveDate })
       .where(and(eq(users.id, id), eq(users.role, 'student')))
       .returning({ id: users.id });
 
@@ -2135,7 +2202,51 @@ app.delete('/api/students/:id', async (c) => {
       return c.json({ error: 'Siswa tidak ditemukan' }, 404);
     }
 
-    return c.json({ success: true, status: 'Nonaktif' });
+    return c.json({ success: true, status: 'Nonaktif', statusReason: statusFields.statusReason, statusEffectiveDate: statusFields.statusEffectiveDate });
+  } catch (err: any) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
+// Explicit cleanup of attendance rows recorded on/after a Nonaktif
+// student's effective date (the fake Alfa rows a teacher was forced to
+// record before W1). Never runs automatically: the teacher first reads
+// the count, backs up, then confirms. Rows before the effective date are
+// history and are never touched.
+async function loadInactiveStudentForCleanup(c: any) {
+  const user = getAuthenticatedUser(c);
+  const id = parseInt(c.req.param('id'));
+  if (!user || !canManageClass(user) || !Number.isInteger(id)) return { error: 'Anda tidak memiliki akses ke tindakan ini.', status: 403 as const };
+  const student = (await db.select().from(users).where(and(eq(users.id, id), eq(users.role, 'student'))).limit(1))[0];
+  if (!student) return { error: 'Siswa tidak ditemukan.', status: 404 as const };
+  if (student.classId && !(await mayAccessClass(user, student.classId))) return { error: 'Anda tidak memiliki akses ke kelas siswa ini.', status: 403 as const };
+  if (student.status === 'Aktif') return { error: 'Siswa masih Aktif; presensi tidak dapat dihapus dengan tindakan ini.', status: 409 as const };
+  if (!student.statusEffectiveDate || !isValidDateString(student.statusEffectiveDate)) {
+    return { error: 'Tanggal efektif status siswa belum ditetapkan. Tetapkan dulu lewat data siswa.', status: 409 as const };
+  }
+  return { student, effectiveDate: student.statusEffectiveDate };
+}
+
+app.get('/api/students/:id/attendance-after-effective', async (c) => {
+  try {
+    const loaded = await loadInactiveStudentForCleanup(c);
+    if ('error' in loaded) return c.json({ error: loaded.error }, loaded.status);
+    const rows = await db.select({ id: attendance.id }).from(attendance)
+      .where(and(eq(attendance.userId, loaded.student.id), gte(attendance.date, loaded.effectiveDate)));
+    return c.json({ studentId: loaded.student.id.toString(), name: loaded.student.name, statusReason: loaded.student.statusReason, statusEffectiveDate: loaded.effectiveDate, count: rows.length });
+  } catch (err: any) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
+app.post('/api/students/:id/delete-attendance-after-effective', async (c) => {
+  try {
+    const loaded = await loadInactiveStudentForCleanup(c);
+    if ('error' in loaded) return c.json({ error: loaded.error }, loaded.status);
+    const deleted = await db.delete(attendance)
+      .where(and(eq(attendance.userId, loaded.student.id), gte(attendance.date, loaded.effectiveDate)))
+      .returning({ id: attendance.id });
+    return c.json({ success: true, studentId: loaded.student.id.toString(), statusEffectiveDate: loaded.effectiveDate, deleted: deleted.length });
   } catch (err: any) {
     return c.json({ error: err.message }, 500);
   }
@@ -2184,11 +2295,17 @@ app.put('/api/students/:id', async (c) => {
     if (!classItem.length) return c.json({ error: 'Kelas siswa tidak valid.' }, 400);
     const ruasUsername = await resolveRuasUsernameForSave(body.ruasUsername, id);
     if ('error' in ruasUsername) return c.json({ error: ruasUsername.error }, 409);
+    // Reactivating clears reason + effective date; attendance history is
+    // left exactly as recorded either way.
+    const statusFields = resolveStudentStatusFields(body);
+    if ('error' in statusFields) return c.json({ error: statusFields.error }, 400);
     await db.update(users).set({
       name: body.name,
       identifier: body.nisn,
       gender: body.gender,
-      status: body.status,
+      status: statusFields.status,
+      statusReason: statusFields.statusReason,
+      statusEffectiveDate: statusFields.statusEffectiveDate,
       classId,
       ruasUsername: ruasUsername.value,
     }).where(eq(users.id, id));
@@ -2253,8 +2370,10 @@ app.get('/api/attendance', async (c) => {
     const authenticatedUser = getAuthenticatedUser(c);
     if (authenticatedUser && !(await mayAccessClass(authenticatedUser, classId))) return c.json({ error: 'Anda tidak memiliki akses ke kelas ini.' }, 403);
     if (type === 'mapel' && (!subject || !authenticatedUser || !(await mayTeachSubject(authenticatedUser, classId, subject)))) return c.json({ error: 'Mata pelajaran ini tidak ada dalam penugasan Anda.' }, 403);
-    const classStudents = await db.select({ id: users.id, gender: users.gender }).from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
-    const studentIds = classStudents.map((student) => student.id);
+    const classStudents = await db.select({ id: users.id, gender: users.gender, status: users.status, statusReason: users.statusReason, statusEffectiveDate: users.statusEffectiveDate }).from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
+    // W1: a student who had already left by this date is not part of the
+    // attendance list for it (history before the effective date still is).
+    const studentIds = classStudents.filter((student) => studentActiveOn(student, date)).map((student) => student.id);
     const records = studentIds.length ? await db.select().from(attendance).where(
       and(eq(attendance.date, date), eq(attendance.type, type), ...(type === 'mapel' ? [eq(attendance.subject, subject!)] : []), inArray(attendance.userId, studentIds))
     ) : [];
@@ -2295,15 +2414,24 @@ app.post('/api/attendance', async (c) => {
       if (type !== 'mapel' || !subject || !(await mayTeachSubject(authenticatedUser, classId, subject))) return c.json({ error: 'Presensi hanya dapat dicatat untuk mata pelajaran yang Anda ampu.' }, 403);
     }
     
-    const classStudents = await db.select({ id: users.id, gender: users.gender }).from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
+    const classStudents = await db.select({ id: users.id, gender: users.gender, status: users.status, statusReason: users.statusReason, statusEffectiveDate: users.statusEffectiveDate }).from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
     const studentIds = classStudents.map((student) => student.id);
     if (records.some((record: any) => !studentIds.includes(Number(record.studentId)))) return c.json({ error: 'Siswa harus berasal dari kelas aktif.' }, 400);
+    // W1: only students who were class members on this date may be
+    // recorded. The delete-then-insert below is scoped to exactly those
+    // students, so saving a day can never silently wipe (or recreate)
+    // rows belonging to a student who had already left.
+    const eligibleStudents = classStudents.filter((student) => studentActiveOn(student, date));
+    const eligibleIds = eligibleStudents.map((student) => student.id);
+    if (records.some((record: any) => !eligibleIds.includes(Number(record.studentId)))) {
+      return c.json({ error: 'Ada siswa yang sudah tidak aktif pada tanggal presensi ini dan tidak dapat dicatat.' }, 400);
+    }
     if (type === 'jumat') {
-      const maleStudentIds = new Set(classStudents.filter((student) => student.gender === 'L').map((student) => student.id));
+      const maleStudentIds = new Set(eligibleStudents.filter((student) => student.gender === 'L').map((student) => student.id));
       if (records.some((record: any) => !maleStudentIds.has(Number(record.studentId)))) return c.json({ error: 'Presensi Sholat Jumat hanya untuk siswa laki-laki.' }, 400);
     }
 
-    if (studentIds.length) await db.delete(attendance).where(and(eq(attendance.date, date), eq(attendance.type, type), ...(type === 'mapel' ? [eq(attendance.subject, subject)] : []), inArray(attendance.userId, studentIds)));
+    if (eligibleIds.length) await db.delete(attendance).where(and(eq(attendance.date, date), eq(attendance.type, type), ...(type === 'mapel' ? [eq(attendance.subject, subject)] : []), inArray(attendance.userId, eligibleIds)));
 
     // Insert new ones after all validation has passed.
     if (records.length > 0) {
@@ -2470,11 +2598,15 @@ app.get('/api/teaching-attendance/summary', async (c) => {
     const authenticatedUser = getAuthenticatedUser(c);
     if (!month || !subject || !Number.isInteger(classId)) return c.json({ error: 'Missing month, subject, or classId' }, 400);
     if (!authenticatedUser || !(await mayTeachSubject(authenticatedUser, classId, subject))) return c.json({ error: 'Anda tidak memiliki akses ke laporan ini.' }, 403);
-    const studentsList = await db.select().from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
+    const allStudents = await db.select().from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
+    // W1: keep students who were class members during this month (their
+    // pre-effective history still shows), drop those who had already left.
+    const studentsList = allStudents.filter((student) => studentActiveInMonth(student, month));
+    const studentById = new Map(allStudents.map((student) => [student.id, student]));
     const studentIds = studentsList.map((student) => student.id);
-    const records = studentIds.length ? await db.select().from(attendance).where(and(
+    const records = (studentIds.length ? await db.select().from(attendance).where(and(
       eq(attendance.type, 'mapel'), eq(attendance.subject, subject), like(attendance.date, `${month}-%`), inArray(attendance.userId, studentIds),
-    )) : [];
+    )) : []).filter((record) => studentActiveOn(studentById.get(record.userId)!, record.date));
     return c.json(studentsList.map((student) => {
       const studentRecords = records.filter((record) => record.userId === student.id);
       const totals = { Hadir: 0, Sakit: 0, Izin: 0, Alfa: 0 };
@@ -2497,12 +2629,18 @@ app.get('/api/attendance/summary', async (c) => {
       return c.json({ error: 'Missing month parameter' }, 400);
     }
     
-    // Fetch all students
-    const studentsList = await db.select().from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
-    
-    // Fetch all attendance records for this month
+    // Fetch all students; W1 keeps those who were class members during
+    // this month so pre-effective history still recaps, and drops those
+    // who had already left before the month began.
+    const allStudents = await db.select().from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
+    const studentsList = allStudents.filter((student) => studentActiveInMonth(student, month));
+    const studentById = new Map(allStudents.map((student) => [student.id, student]));
+
+    // Fetch all attendance records for this month, counting only rows from
+    // days the student was still a class member.
     const studentIds = studentsList.map((student) => student.id);
-    const records = studentIds.length ? await db.select().from(attendance).where(and(like(attendance.date, `${month}-%`), inArray(attendance.userId, studentIds))) : [];
+    const records = (studentIds.length ? await db.select().from(attendance).where(and(like(attendance.date, `${month}-%`), inArray(attendance.userId, studentIds))) : [])
+      .filter((record) => studentActiveOn(studentById.get(record.userId)!, record.date));
     
     const summary = studentsList.map(s => {
       const studentRecords = records.filter(r => r.userId === s.id);
@@ -2578,9 +2716,12 @@ app.get('/api/attendance/stats', async (c) => {
     const currentMonthPrefix = todayStr.slice(0, 8); // e.g. '2026-07-'
     
     // Fetch all attendance records
-    const classStudents = await db.select({ id: users.id }).from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
+    const classStudents = await db.select({ id: users.id, status: users.status, statusReason: users.statusReason, statusEffectiveDate: users.statusEffectiveDate }).from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
+    const studentById = new Map(classStudents.map((student) => [student.id, student]));
     const studentIds = classStudents.map((student) => student.id);
-    const allRecords = studentIds.length ? await db.select().from(attendance).where(inArray(attendance.userId, studentIds)) : [];
+    // W1: rows on/after a student's effective date never count.
+    const allRecords = (studentIds.length ? await db.select().from(attendance).where(inArray(attendance.userId, studentIds)) : [])
+      .filter((record) => studentActiveOn(studentById.get(record.userId)!, record.date));
     
     const createEmptyStats = () => ({
       harian: { Hadir: 0, Sakit: 0, Izin: 0, Alfa: 0, total: 0 },
@@ -2646,13 +2787,16 @@ app.get('/api/class-insights', async (c) => {
       return c.json({ error: 'Anda tidak memiliki akses ke ringkasan tindak lanjut kelas ini.' }, 403);
     }
 
-    const studentsList = await db.select({ id: users.id, name: users.name }).from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId), eq(users.status, 'Aktif')));
+    const allStudents = await db.select({ id: users.id, name: users.name, status: users.status, statusReason: users.statusReason, statusEffectiveDate: users.statusEffectiveDate }).from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
+    const studentsList = allStudents.filter((student) => studentActiveInMonth(student, month));
+    const studentById = new Map(allStudents.map((student) => [student.id, student]));
     const studentIds = studentsList.map((student) => student.id);
-    const [attendanceRecords, behaviorRows] = studentIds.length ? await Promise.all([
+    const [rawAttendanceRecords, behaviorRows] = studentIds.length ? await Promise.all([
       db.select().from(attendance).where(and(like(attendance.date, `${month}-%`), inArray(attendance.userId, studentIds))),
       db.select().from(behaviorRecords).where(and(like(behaviorRecords.date, `${month}-%`), inArray(behaviorRecords.studentId, studentIds))),
     ]) : [[], []];
 
+    const attendanceRecords = rawAttendanceRecords.filter((record) => studentActiveOn(studentById.get(record.userId)!, record.date));
     const metrics = studentsList.map((student) => {
       const records = attendanceRecords.filter((record) => record.userId === student.id);
       const daily = records.filter((record) => record.type === 'harian');

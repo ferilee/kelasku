@@ -32,6 +32,10 @@ export interface Student {
   name: string;
   gender: 'L' | 'P';
   status: 'Aktif' | 'Nonaktif';
+  // W1: why the student became Nonaktif and the first day they were no
+  // longer a class member (YYYY-MM-DD). Null for Aktif students.
+  statusReason?: 'mengundurkan_diri' | 'pindah' | 'lulus' | 'lainnya' | null;
+  statusEffectiveDate?: string | null;
   classId?: string;
   className?: string;
   academicYear?: string;
@@ -136,7 +140,7 @@ export interface ClassData {
   addSchedule: (item: Omit<ScheduleItem, 'id'> & { id?: string }) => Promise<void>;
   removeSchedule: (id: string) => Promise<void>;
   addStudent: (student: Student) => void;
-  removeStudent: (id: string) => void;
+  removeStudent: (id: string, statusReason?: string, statusEffectiveDate?: string) => void;
   permanentlyDeleteStudent: (id: string) => Promise<void>;
   updateStudent: (student: Student) => void;
   addBehaviorRecord: (record: Omit<BehaviorRecord, 'id'>) => Promise<void>;
@@ -441,7 +445,7 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
       const response = await fetch('/api/students', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: student.name, nisn: student.nisn, ruasUsername: student.ruasUsername || '', gender: student.gender, status: student.status, classId: student.classId || classId })
+        body: JSON.stringify({ name: student.name, nisn: student.nisn, ruasUsername: student.ruasUsername || '', gender: student.gender, status: student.status, statusReason: student.statusReason || null, statusEffectiveDate: student.statusEffectiveDate || null, classId: student.classId || classId })
       });
       if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Gagal menambahkan siswa');
       await fetchClassData();
@@ -451,10 +455,12 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
-  const removeStudent = async (id: string) => {
+  const removeStudent = async (id: string, statusReason?: string, statusEffectiveDate?: string) => {
     try {
       const response = await fetch(`/api/students/${id}`, {
-        method: 'DELETE'
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ statusReason: statusReason || null, statusEffectiveDate: statusEffectiveDate || null })
       });
       if (!response.ok) {
         throw new Error((await response.json()).error || 'Gagal menonaktifkan siswa');
@@ -477,7 +483,7 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
       const response = await fetch(`/api/students/${student.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: student.name, nisn: student.nisn, ruasUsername: student.ruasUsername || '', gender: student.gender, status: student.status, classId: student.classId || classId })
+        body: JSON.stringify({ name: student.name, nisn: student.nisn, ruasUsername: student.ruasUsername || '', gender: student.gender, status: student.status, statusReason: student.statusReason || null, statusEffectiveDate: student.statusEffectiveDate || null, classId: student.classId || classId })
       });
       if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Gagal memperbarui siswa');
       await fetchClassData();

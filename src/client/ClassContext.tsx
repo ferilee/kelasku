@@ -82,7 +82,9 @@ export interface BehaviorRecord {
 
 export interface Achievement {
   id: string;
-  studentId: string;
+  // Null for anonymous visitors (P2): the public payload does not say
+  // which student an appreciation belongs to.
+  studentId: string | null;
   title: string;
   level: string;
   rank: string;
@@ -96,17 +98,6 @@ export interface ClassOfficer {
   classId?: string | null;
   role: string;
   name: string;
-}
-
-export interface AcademicLeaderboardEntry {
-  studentId: string;
-  name: string;
-  average: number;
-}
-
-export interface GradeTrendEntry {
-  month: string;
-  average: number | null;
 }
 
 export interface GalleryItem { id: string; title: string; imageUrl: string; description: string; classId?: string | null; }
@@ -123,14 +114,13 @@ export interface ClassData {
   achievements: Achievement[];
   officers: ClassOfficer[];
   officerDuties: OfficerDuty[];
-  academicLeaderboard: AcademicLeaderboardEntry[];
-  gradeTrend: GradeTrendEntry[];
   galleryItems: GalleryItem[];
   heroImage: string;
   homeroomTeacherPhoto: string;
   homeroomWhatsapp: string;
   quote: { text: string; author: string };
-  stats: { attendance: string; averageGrade: string; totalStudents: string; };
+  // P2: aggregate-only public statistics for the current month.
+  stats: { attendance: string; attendancePercent: number | null; recordedDays: number; totalStudents: string; periodLabel: string; periodFrom: string; periodTo: string; };
   classId: string | null;
   classes: ClassRoom[];
   isLoading: boolean;
@@ -197,16 +187,18 @@ const emptyData = {
   },
   stats: {
     attendance: "—",
-    averageGrade: "—",
-    totalStudents: "—"
+    attendancePercent: null,
+    recordedDays: 0,
+    totalStudents: "—",
+    periodLabel: "",
+    periodFrom: "",
+    periodTo: ""
   },
   schedules: [] as ScheduleItem[],
   behaviorRecords: [] as BehaviorRecord[],
   achievements: [] as Achievement[],
   officers: [] as ClassOfficer[],
   officerDuties: defaultOfficerDuties,
-  academicLeaderboard: [] as AcademicLeaderboardEntry[],
-  gradeTrend: [] as GradeTrendEntry[],
   galleryItems: [] as GalleryItem[],
   heroImage: '',
   homeroomTeacherPhoto: '',
@@ -258,14 +250,12 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
         achievements: json.achievements || [],
         officers: json.officers || [],
         officerDuties: json.officerDuties || defaultOfficerDuties,
-        academicLeaderboard: json.academicLeaderboard || [],
-        gradeTrend: json.gradeTrend || [],
         galleryItems: json.galleryItems || [],
         heroImage: json.heroImage || '/hero-default.svg',
         homeroomTeacherPhoto: json.homeroomTeacherPhoto || '/wali-kelas-placeholder.svg',
         homeroomWhatsapp: json.homeroomWhatsapp || '',
         quote: json.quote || { text: '', author: '' },
-        stats: json.stats || { attendance: '—', averageGrade: '—', totalStudents: '—' },
+        stats: json.stats || { attendance: '—', attendancePercent: null, recordedDays: 0, totalStudents: '—', periodLabel: '', periodFrom: '', periodTo: '' },
       });
       setClasses(json.classes || []);
       classIdRef.current = json.classId || null;

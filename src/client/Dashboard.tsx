@@ -1841,7 +1841,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
   const stats = [
     { title: "Total Siswa", value: classData.stats.totalStudents, icon: Users, color: "text-blue-500" },
     { title: "Rata-rata Kehadiran", value: dashboardSummary.length > 0 ? `${avgHadir}%` : classData.stats.attendance, icon: CheckSquare, color: "text-green-500" },
-    { title: "Rata-rata Nilai", value: classData.stats.averageGrade, icon: BookOpen, color: "text-orange-500" },
+    { title: "Hari Tercatat Bulan Ini", value: classData.stats.recordedDays.toString(), icon: BookOpen, color: "text-orange-500" },
     { title: "Agenda Aktif", value: classData.agenda.length.toString(), icon: Calendar, color: "text-purple-500" },
   ];
 

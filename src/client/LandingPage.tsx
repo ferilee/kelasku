@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BookOpen, Users, Clock, Award, Star, CalendarDays, Megaphone, TrendingUp, Medal, Quote, ImageIcon, Book, X, Lock, Globe, MessageCircle, ChevronLeft, ChevronRight, Info } from 'lucide-react';
+import { BookOpen, Users, Clock, CalendarDays, Megaphone, TrendingUp, Medal, Quote, ImageIcon, Book, X, Lock, Globe, MessageCircle, ChevronLeft, ChevronRight, Info } from 'lucide-react';
 import { useClassData } from './ClassContext';
 import { formatAnnouncementDate, isAnnouncementExpired } from './announcementDate';
 import { getJakartaNow, isScheduleOngoing } from './scheduleTime';
@@ -51,10 +51,9 @@ const LandingPage = ({
   // instead of the visitor landing on a page that ignores the address.
   autoOpenLogin?: boolean;
 }) => {
-  const { announcements, agenda, quote, stats, schedules, achievements, officers, officerDuties, academicLeaderboard, gradeTrend, galleryItems, heroImage, homeroomTeacherPhoto, selectedClass, selectedYear, isLoading, loadError } = useClassData();
+  const { announcements, agenda, quote, stats, schedules, achievements, officers, officerDuties, galleryItems, heroImage, homeroomTeacherPhoto, selectedClass, selectedYear, isLoading, loadError } = useClassData();
   // One visibility rule for the gallery (Momen Kelas) section and every
-  // navigation entry that leads to it, mirroring the grade-trend and
-  // leaderboard cards: they render while data is still loading (so the
+  // navigation entry that leads to it: they render while data is still loading (so the
   // section keeps its skeleton and the menu does not flicker) or once at
   // least one real gallery item exists. Once data has arrived and the
   // gallery is empty, neither the section nor its nav entries render, so
@@ -314,10 +313,10 @@ const LandingPage = ({
             {/* Top Stats Cards */}
             <div className={`grid grid-cols-2 md:grid-cols-4 gap-6 mb-8 ${activeMobileTab === 'statistik' ? 'grid' : 'hidden md:grid'}`}>
               {[
-                { label: "Rata-rata Hadir", value: stats.attendance, icon: Users, color: "text-cyan-600 dark:text-cyan-400" },
-                { label: "Rata-rata Nilai", value: stats.averageGrade, icon: Award, color: "text-orange-500 dark:text-orange-400" },
-                { label: "Total Siswa", value: stats.totalStudents, icon: BookOpen, color: "text-emerald-500 dark:text-emerald-400" },
-                { label: "Agenda Tersisa", value: agendaWithDates.length.toString(), icon: Clock, color: "text-purple-500 dark:text-purple-400" },
+                { label: "Rata-rata Hadir", value: stats.attendance, sublabel: stats.periodLabel ? `Periode ${stats.periodLabel}` : "", icon: Users, color: "text-cyan-600 dark:text-cyan-400" },
+                { label: "Hari Tercatat", value: stats.recordedDays.toString(), sublabel: stats.periodLabel ? `Presensi ${stats.periodLabel}` : "", icon: CalendarDays, color: "text-orange-500 dark:text-orange-400" },
+                { label: "Total Siswa Aktif", value: stats.totalStudents, sublabel: "", icon: BookOpen, color: "text-emerald-500 dark:text-emerald-400" },
+                { label: "Agenda Tersisa", value: agendaWithDates.length.toString(), sublabel: "", icon: Clock, color: "text-purple-500 dark:text-purple-400" },
               ].map((stat, idx) => (
                 <div key={idx} className="bg-slate-50 dark:bg-[#121C28] p-6 rounded-2xl border border-slate-200 dark:border-slate-700/50 hover:bg-slate-100 dark:hover:bg-[#162232] transition-colors group cursor-default shadow-sm dark:shadow-none">
                   <div className="flex items-center justify-between mb-4">
@@ -325,6 +324,7 @@ const LandingPage = ({
                     <stat.icon className={`h-5 w-5 ${stat.color} group-hover:scale-110 transition-transform`} />
                   </div>
                   {isLoading ? <SkeletonBar className="h-9 w-20" /> : <div className="text-3xl font-bold text-slate-900 dark:text-white transition-colors">{stat.value}</div>}
+                  {!isLoading && stat.sublabel && <p className="mt-1 text-xs font-medium text-slate-500 dark:text-slate-400">{stat.sublabel}</p>}
                 </div>
               ))}
             </div>
@@ -334,80 +334,12 @@ const LandingPage = ({
               <div className={`lg:col-span-2 space-y-8 ${activeMobileTab === 'statistik' || activeMobileTab === 'galeri' ? 'block' : 'hidden md:block'}`}>
                 
                 <div className={`space-y-8 ${tabClass('statistik')}`}>
-                {/* 2. Grafik Tren (Analytics Chart). The card is only rendered
-                    once at least one month of real grade data exists: an
-                    all-empty chart is hidden entirely instead of showing a
-                    permanent "no grades yet" panel. While loading it stays
-                    visible with its loading text. */}
-                {(isLoading || gradeTrend.some((data) => data.average !== null)) && (
-                <div className="bg-slate-50 dark:bg-[#121C28] p-8 rounded-2xl border border-slate-200 dark:border-slate-700/50 shadow-sm dark:shadow-none transition-colors">
-                  <div className="flex justify-between items-center mb-8">
-                    <h3 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2 transition-colors">
-                      <TrendingUp className="h-6 w-6 text-emerald-500 dark:text-emerald-400" />
-                      Tren Nilai Kelas
-                    </h3>
-                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">6 bulan terakhir</span>
-                  </div>
-                  
-                  {/* CSS Bar Chart */}
-                  <div className="h-48 flex items-end justify-between gap-2 px-2">
-                    {gradeTrend.map((data, i) => (
-                      <div key={i} className="flex flex-col items-center flex-1 group">
-                        <div className="w-full bg-slate-200 dark:bg-[#0A1118] border border-transparent dark:border-slate-800 rounded-t-lg flex items-end justify-center relative overflow-hidden transition-colors" style={{ height: '160px' }}>
-                          <div 
-                            className="w-full bg-gradient-to-t from-cyan-400 to-cyan-300 dark:from-cyan-600 dark:to-cyan-400 group-hover:from-cyan-500 group-hover:to-cyan-400 transition-all rounded-t-lg shadow-sm dark:shadow-[0_0_15px_rgba(6,182,212,0.2)]"
-                            style={{ height: `${data.average ?? 0}%` }}
-                          ></div>
-                          <span className="absolute bottom-3 text-xs font-bold text-slate-800 dark:text-slate-900 opacity-0 group-hover:opacity-100 transition-opacity">{data.average ?? '—'}</span>
-                        </div>
-                        <span className="text-xs text-slate-500 dark:text-slate-400 mt-3 font-medium">{data.month}</span>
-                      </div>
-                    ))}
-                  </div>
-                  {isLoading && <p className="mt-5 text-center text-sm text-slate-500 dark:text-slate-400">Memuat tren nilai…</p>}
-                </div>
-                )}
-
-                {/* Leaderboard & 3. Wall of Fame. Each card is only rendered
-                    once it has data (or while loading); the whole row is
-                    hidden while both are empty, and collapses to a single
-                    column while only one of them has data so the visible
-                    card is not left stranded at half width. */}
-                {(isLoading || academicLeaderboard.length > 0 || achievements.length > 0) && (
-                <div className={`grid grid-cols-1 ${((isLoading || academicLeaderboard.length > 0) && (isLoading || achievements.length > 0)) ? 'md:grid-cols-2' : 'md:grid-cols-1'} gap-8`}>
-                  {/* Leaderboard. Like the grade-trend chart, this card is
-                      only rendered once real leaderboard data exists: while
-                      no student has grades it is hidden entirely instead of
-                      showing a permanent empty-state panel. While loading it
-                      stays visible with its skeleton. */}
-                  {(isLoading || academicLeaderboard.length > 0) && (
-                  <div className="bg-slate-50 dark:bg-[#121C28] p-8 rounded-2xl border border-slate-200 dark:border-slate-700/50 shadow-sm dark:shadow-none transition-colors">
-                    <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2 mb-6 transition-colors">
-                      <Star className="h-5 w-5 text-orange-500 dark:text-orange-400" />
-                      Top Akademik
-                    </h3>
-                    <div className="space-y-4">
-                      {isLoading ? <div className="space-y-3"><SkeletonBar className="h-12 w-full" /><SkeletonBar className="h-12 w-full" /><SkeletonBar className="h-12 w-full" /></div> : academicLeaderboard.map((student, index) => {
-                        const rank = index + 1;
-                        return <div key={student.studentId} className="flex items-center justify-between p-3 bg-white dark:bg-[#0A1118] rounded-xl border border-slate-200 dark:border-slate-800 transition-colors">
-                          <div className="flex items-center gap-3">
-                            <div className={`h-6 w-6 rounded-full flex items-center justify-center font-bold text-xs ${rank === 1 ? 'bg-orange-500 text-white' : rank === 2 ? 'bg-slate-200 dark:bg-slate-300 text-slate-700 dark:text-slate-900' : 'bg-amber-600 dark:bg-amber-700 text-white'}`}>
-                              {rank}
-                            </div>
-                            <div className="font-medium text-sm text-slate-700 dark:text-white transition-colors">{student.name}</div>
-                          </div>
-                          <div className="text-cyan-600 dark:text-cyan-400 font-bold text-sm">{student.average.toFixed(1)}</div>
-                        </div>;
-                      })}
-                    </div>
-                  </div>
-                  )}
-
-                  {/* 4. Wall of Fame. Like the leaderboard beside it, this
-                      card is only rendered once real achievements exist:
-                      while none have been recorded it is hidden entirely
-                      instead of showing a bare heading over an empty body.
-                      While loading it stays visible with its skeleton. */}
+                {/* Apresiasi Siswa (Wall of Fame). P2 removed per-student
+                    grade rankings/trends from this public page by the
+                    homeroom teacher's decision. Appreciations stay as
+                    class celebration without naming the student in the
+                    payload. The card renders only once real achievements
+                    exist (or while loading, with its skeleton). */}
                   {(isLoading || achievements.length > 0) && (
                   <div className="bg-slate-50 dark:bg-[#121C28] p-8 rounded-2xl border border-slate-200 dark:border-slate-700/50 shadow-sm dark:shadow-none transition-colors">
                     <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2 mb-6 transition-colors">
@@ -427,8 +359,6 @@ const LandingPage = ({
                     </div>
                   </div>
                   )}
-                </div>
-                )}
                 </div>
 
                 {/* 5. Galeri Momen Kelas. Like the analytics cards, this

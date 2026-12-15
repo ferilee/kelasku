@@ -1784,7 +1784,6 @@ app.get('/api/class-data', async (c) => {
       allGalleryItems,
       pageSettingsRows,
       dailyAttendance,
-      allGrades,
     ] = await Promise.all([
       db.select().from(announcements),
       db.select().from(agenda),
@@ -1796,7 +1795,6 @@ app.get('/api/class-data', async (c) => {
       db.select().from(galleryItems).orderBy(galleryItems.createdAt),
       db.select().from(pageSettings).where(inArray(pageSettings.key, ['hero_image', 'homeroom_teacher_photo', 'officer_duties', `homeroom_whatsapp_number:${currentClass.id}`])),
       db.select().from(attendance).where(eq(attendance.type, 'harian')),
-      db.select().from(grades),
     ]);
     const classStudentIds = new Set(allStudents.map((student) => student.id));
     const classStudentIdList = [...classStudentIds];
@@ -1846,38 +1844,30 @@ app.get('/api/class-data', async (c) => {
       academicYear: currentClass.academicYear,
     }));
 
-    const activeStudentIds = new Set(allStudents.filter((student) => student.status === 'Aktif').map((student) => student.id));
-    const activeDailyAttendance = dailyAttendance.filter((record) => activeStudentIds.has(record.userId));
-    const activeGrades = allGrades.filter((grade) => activeStudentIds.has(grade.userId));
-    const attendanceAverage = activeDailyAttendance.length
-      ? (activeDailyAttendance.filter((record) => record.status === 'Hadir').length / activeDailyAttendance.length) * 100
+    // P2: public statistics are aggregate-only and period-bound. The
+    // period is the current Jakarta month up to today; attendance counts
+    // presensi harian rows only (ibadah never mixes in), only for days
+    // the student was still a class member (W1), and days with no record
+    // are not counted as present (W2). The formula is the same one the
+    // internal W3 recap uses per student (Hadir / recorded harian rows),
+    // summed over the class, so public and internal numbers agree.
+    // No per-student name, rank, or grade leaves this endpoint anymore:
+    // Top Akademik, Tren Nilai, and Rata-rata Nilai were removed by the
+    // homeroom teacher's decision (child privacy on a public page).
+    const statsToday = jakartaTodayString();
+    const statsPeriodFrom = `${statsToday.slice(0, 7)}-01`;
+    const monthNamesId = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+    const statsPeriodLabel = `${monthNamesId[Number(statsToday.slice(5, 7)) - 1]} ${statsToday.slice(0, 4)}`;
+    const studentByIdForStats = new Map(allStudents.map((student) => [student.id, student]));
+    const periodAttendance = dailyAttendance.filter((record) =>
+      classStudentIds.has(record.userId)
+      && record.date >= statsPeriodFrom && record.date <= statsToday
+      && studentActiveOn(studentByIdForStats.get(record.userId)!, record.date));
+    const recordedDays = new Set(periodAttendance.map((record) => record.date)).size;
+    const attendancePercent = periodAttendance.length
+      ? Math.round((periodAttendance.filter((record) => record.status === 'Hadir').length / periodAttendance.length) * 1000) / 10
       : null;
-    const gradeAverage = activeGrades.length
-      ? activeGrades.reduce((total, grade) => total + grade.score, 0) / activeGrades.length
-      : null;
-    const studentGrades = new Map<number, { total: number; count: number }>();
-    for (const grade of activeGrades) {
-      const current = studentGrades.get(grade.userId) || { total: 0, count: 0 };
-      studentGrades.set(grade.userId, { total: current.total + grade.score, count: current.count + 1 });
-    }
-    const academicLeaderboard = Array.from(studentGrades.entries())
-      .map(([studentId, summary]) => ({
-        studentId: studentId.toString(),
-        name: allStudents.find((student) => student.id === studentId)?.name || 'Siswa tidak ditemukan',
-        average: Number((summary.total / summary.count).toFixed(1)),
-      }))
-      .sort((first, second) => second.average - first.average || first.name.localeCompare(second.name, 'id'))
-      .slice(0, 3);
-    const monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Ags', 'Sep', 'Okt', 'Nov', 'Des'];
-    const now = new Date();
-    const gradeTrend = Array.from({ length: 6 }, (_, index) => {
-      const date = new Date(now.getFullYear(), now.getMonth() - (5 - index), 1);
-      const monthlyGrades = activeGrades.filter((grade) => grade.createdAt.getFullYear() === date.getFullYear() && grade.createdAt.getMonth() === date.getMonth());
-      return {
-        month: monthLabels[date.getMonth()],
-        average: monthlyGrades.length ? Number((monthlyGrades.reduce((total, grade) => total + grade.score, 0) / monthlyGrades.length).toFixed(1)) : null,
-      };
-    });
+    const activeStudentCount = allStudents.filter((student) => student.status === 'Aktif').length;
 
     // P1: public content is scoped to this class (+ school-wide
     // announcements) and its validity window. Managers additionally see
@@ -1904,9 +1894,15 @@ app.get('/api/class-data', async (c) => {
     const visibleOfficers = allOfficers.filter((officer) => officerClassId(officer) === currentClass.id);
 
     const stats = {
-      attendance: attendanceAverage === null ? '—' : `${attendanceAverage.toFixed(1)}%`,
-      averageGrade: gradeAverage === null ? '—' : gradeAverage.toFixed(1),
-      totalStudents: activeStudentIds.size.toString()
+      // Honest empty state: no recorded day this month is "Belum ada
+      // data", never an invented 0% or 100%.
+      attendance: attendancePercent === null ? 'Belum ada data' : `${attendancePercent.toFixed(1)}%`,
+      attendancePercent,
+      recordedDays,
+      totalStudents: activeStudentCount.toString(),
+      periodLabel: statsPeriodLabel,
+      periodFrom: statsPeriodFrom,
+      periodTo: statsToday,
     };
 
     return c.json({
@@ -1952,7 +1948,9 @@ app.get('/api/class-data', async (c) => {
       })) : [],
       achievements: allAchievements.map(ac => ({
         id: ac.id.toString(),
-        studentId: ac.studentId.toString(),
+        // P2: anonymous visitors get the appreciation itself, not which
+        // student it belongs to.
+        studentId: authenticatedUser ? ac.studentId.toString() : null,
         title: ac.title,
         level: ac.level,
         rank: ac.rank,
@@ -1966,9 +1964,7 @@ app.get('/api/class-data', async (c) => {
         role: officer.role,
         name: allStudents.find(student => student.id === officer.userId)?.name || 'Siswa tidak ditemukan',
       })),
-      academicLeaderboard,
       galleryItems: visibleGallery.map((item) => ({ id: item.id.toString(), title: item.title, imageUrl: item.imageUrl, description: item.description || '', classId: item.classId?.toString() ?? null })),
-      gradeTrend,
       heroImage: heroImageSetting?.value || '/hero-default.svg',
       homeroomTeacherPhoto: homeroomPhotoSetting?.value || '/wali-kelas-placeholder.svg',
       officerDuties: parseOfficerDuties(officerDutiesSetting?.value),

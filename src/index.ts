@@ -1742,7 +1742,7 @@ app.get('/api/class-data', async (c) => {
       db.select().from(schedules).where(eq(schedules.classId, currentClass.id)),
       db.select().from(classOfficers),
       db.select().from(galleryItems).orderBy(galleryItems.createdAt),
-      db.select().from(pageSettings).where(inArray(pageSettings.key, ['hero_image', 'homeroom_teacher_photo', 'officer_duties'])),
+      db.select().from(pageSettings).where(inArray(pageSettings.key, ['hero_image', 'homeroom_teacher_photo', 'officer_duties', `homeroom_whatsapp_number:${currentClass.id}`])),
       db.select().from(attendance).where(eq(attendance.type, 'harian')),
       db.select().from(grades),
     ]);
@@ -1889,6 +1889,12 @@ app.get('/api/class-data', async (c) => {
       heroImage: heroImageSetting?.value || '/hero-default.svg',
       homeroomTeacherPhoto: homeroomPhotoSetting?.value || '/wali-kelas-placeholder.svg',
       officerDuties: parseOfficerDuties(officerDutiesSetting?.value),
+      // S1: the homeroom WhatsApp number is contact data; class-data only
+      // reveals it to class managers (for the settings form). Students get
+      // it from their own attendance-history endpoint, never anonymously.
+      homeroomWhatsapp: authenticatedUser && canManageClass(authenticatedUser)
+        ? pageSettingsRows.find((row) => row.key === `homeroom_whatsapp_number:${currentClass.id}`)?.value || ''
+        : '',
       classId: currentClass.id.toString(),
       className: currentClass.name,
       academicYear: currentClass.academicYear,
@@ -1935,9 +1941,25 @@ app.put('/api/page-settings/class-profile', async (c) => {
     }
 
     if (!Number.isInteger(classId)) return c.json({ error: 'Kelas aktif tidak valid.' }, 400);
+    // S1: optional homeroom WhatsApp number for the student "berkabar izin"
+    // button, stored per class in page_settings. Absent field = leave as
+    // is; empty string clears it (button then explains it is not set).
+    const whatsappProvided = body.homeroomWhatsapp !== undefined;
+    const homeroomWhatsapp = whatsappProvided ? normalizePhone(body.homeroomWhatsapp) : null;
+    if (homeroomWhatsapp === 'invalid') return c.json({ error: 'Nomor WhatsApp wali kelas tidak valid.' }, 400);
     const updated = await db.update(classes).set({ name: className, academicYear }).where(eq(classes.id, classId)).returning();
     if (!updated.length) return c.json({ error: 'Kelas tidak ditemukan.' }, 404);
-    return c.json({ success: true, className, academicYear });
+    if (whatsappProvided) {
+      const key = `homeroom_whatsapp_number:${classId}`;
+      const existing = await db.select().from(pageSettings).where(eq(pageSettings.key, key)).limit(1);
+      if (homeroomWhatsapp) {
+        if (existing.length) await db.update(pageSettings).set({ value: homeroomWhatsapp, updatedAt: new Date() }).where(eq(pageSettings.key, key));
+        else await db.insert(pageSettings).values({ key, value: homeroomWhatsapp });
+      } else if (existing.length) {
+        await db.delete(pageSettings).where(eq(pageSettings.key, key));
+      }
+    }
+    return c.json({ success: true, className, academicYear, homeroomWhatsapp: homeroomWhatsapp || '' });
   } catch (err: any) {
     return c.json({ error: err.message }, 500);
   }
@@ -2744,6 +2766,89 @@ app.get('/api/student/attendance-summary', async (c) => {
       daily: countDailyAttendance(records.filter((record) => record.date === today)),
       weekly: countDailyAttendance(records.filter((record) => record.date >= weekStart && record.date <= today)),
       monthly: countDailyAttendance(records.filter((record) => record.date.startsWith(today.slice(0, 7)))),
+    });
+  } catch (err: any) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
+// S1: the signed-in student's own attendance history. Always resolved
+// from the authenticated account; an explicit studentId that is not the
+// caller is refused so a student can never read a classmate's record.
+// Daily (harian) absence dates/totals are the headline; worship
+// (dhuha/dzuhur/jumat) is reported in its own separate bucket and never
+// mixed into Alfa. Records on/after a Nonaktif effective date (W1) are
+// not shown as absence. "Semester ini" follows the Indonesian school
+// calendar: ganjil starts 1 July, genap starts 1 January.
+app.get('/api/student/attendance-history', async (c) => {
+  try {
+    const authenticatedUser = getAuthenticatedUser(c);
+    if (!authenticatedUser || authenticatedUser.role !== 'student') {
+      return c.json({ error: 'Fitur ini hanya tersedia untuk akun siswa.' }, 403);
+    }
+    const requestedStudentId = c.req.query('studentId');
+    if (requestedStudentId !== undefined && Number(requestedStudentId) !== authenticatedUser.id) {
+      return c.json({ error: 'Kamu hanya dapat melihat riwayat kehadiranmu sendiri.' }, 403);
+    }
+    const student = (await db.select().from(users).where(and(eq(users.id, authenticatedUser.id), eq(users.role, 'student'))).limit(1))[0];
+    if (!student) return c.json({ error: 'Data siswa tidak ditemukan.' }, 404);
+    const classRow = student.classId
+      ? (await db.select().from(classes).where(eq(classes.id, student.classId)).limit(1))[0]
+      : null;
+    const homeroom = classRow?.homeroomTeacherId
+      ? (await db.select({ name: users.name }).from(users).where(eq(users.id, classRow.homeroomTeacherId)).limit(1))[0]
+      : null;
+    const whatsappSetting = student.classId
+      ? (await db.select().from(pageSettings).where(eq(pageSettings.key, `homeroom_whatsapp_number:${student.classId}`)).limit(1))[0]
+      : null;
+    const homeroomWhatsapp = normalizePhone(whatsappSetting?.value || null);
+
+    const today = jakartaTodayString();
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const monthNumber = Number(today.slice(5, 7));
+    const semesterStart = monthNumber >= 7 ? `${today.slice(0, 4)}-07-01` : `${today.slice(0, 4)}-01-01`;
+
+    const records = (await db.select().from(attendance).where(eq(attendance.userId, student.id)))
+      .filter((record) => record.date <= today && studentActiveOn(student, record.date))
+      .sort((first, second) => second.date.localeCompare(first.date));
+
+    const summarize = (from: string) => {
+      const daily = records.filter((record) => record.type === 'harian' && record.date >= from);
+      const totals = { Hadir: 0, Sakit: 0, Izin: 0, Alfa: 0, total: daily.length };
+      for (const record of daily) {
+        if (record.status === 'Hadir' || record.status === 'Sakit' || record.status === 'Izin' || record.status === 'Alfa') totals[record.status]++;
+      }
+      return {
+        from,
+        totals,
+        attendancePercent: totals.total ? Math.round((totals.Hadir / totals.total) * 100) : null,
+        absences: daily
+          .filter((record) => record.status === 'Sakit' || record.status === 'Izin' || record.status === 'Alfa')
+          .map((record) => ({ date: record.date, status: record.status })),
+        lastAlfaDate: daily.find((record) => record.status === 'Alfa')?.date || null,
+      };
+    };
+
+    const worship = (['dhuha', 'dzuhur', 'jumat'] as const).map((type) => {
+      const rows = records.filter((record) => record.type === type && record.date >= semesterStart);
+      return {
+        type,
+        Sholat: rows.filter((record) => record.status === 'Sholat' || record.status === 'Berjamaah' || record.status === 'Munfarid').length,
+        Berhalangan: rows.filter((record) => record.status === 'Berhalangan').length,
+        Alfa: rows.filter((record) => record.status === 'Alfa').length,
+        total: rows.length,
+      };
+    });
+
+    return c.json({
+      today,
+      studentName: student.name,
+      className: classRow?.name || 'Belum berkelas',
+      homeroomName: homeroom?.name || null,
+      homeroomWhatsapp: homeroomWhatsapp && homeroomWhatsapp !== 'invalid' ? homeroomWhatsapp : null,
+      month: summarize(monthStart),
+      semester: summarize(semesterStart),
+      worship,
     });
   } catch (err: any) {
     return c.json({ error: err.message }, 500);

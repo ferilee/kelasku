@@ -1,10 +1,11 @@
 import { useState, useEffect } from 'react';
-import { BookOpen, Calendar, CalendarX, CheckSquare, Bell, FileText, User, X, Clock, CalendarDays, Award, ThumbsUp, ThumbsDown, ClipboardCheck, Key, ChevronRight, ExternalLink } from 'lucide-react';
+import { BookOpen, Calendar, CalendarX, CheckSquare, Bell, User, X, Clock, CalendarDays, Award, ThumbsUp, ThumbsDown, ClipboardCheck, Key, ChevronRight, ExternalLink, MessageCircle } from 'lucide-react';
 import { useClassData, BehaviorRecord, Achievement } from './ClassContext';
 
 import { ThemePicker } from './ThemeContext';
 import { useStudentActivity } from './studentActivity';
 import { useModalAccessibility } from './useModalAccessibility';
+import { resolveStudentTab, buildLeaveWhatsappUrl, type StudentTab } from './studentTabs';
 
 type DailyAttendanceStats = { Hadir: number; Sakit: number; Izin: number; Alfa: number; total: number };
 type StudentAttendanceSummary = {
@@ -15,6 +16,23 @@ type StudentAttendanceSummary = {
   daily: DailyAttendanceStats;
   weekly: DailyAttendanceStats;
   monthly: DailyAttendanceStats;
+};
+type AttendanceHistoryRange = {
+  from: string;
+  totals: DailyAttendanceStats;
+  attendancePercent: number | null;
+  absences: Array<{ date: string; status: string }>;
+  lastAlfaDate: string | null;
+};
+type StudentAttendanceHistory = {
+  today: string;
+  studentName: string;
+  className: string;
+  homeroomName: string | null;
+  homeroomWhatsapp: string | null;
+  month: AttendanceHistoryRange;
+  semester: AttendanceHistoryRange;
+  worship: Array<{ type: string; Sholat: number; Berhalangan: number; Alfa: number; total: number }>;
 };
 type StudentProfile = {
   id: number;
@@ -93,10 +111,14 @@ const StudentAvatar = ({ gender }: { gender?: 'L' | 'P' | null }) => {
 
 const StudentDashboard = () => {
   useModalAccessibility();
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTabState] = useState<StudentTab>(() =>
+    resolveStudentTab(typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') : null));
+  // S1: old tab ids (assignments/materials) resolve to Belajar.
+  const setActiveTab = (tab: string) => setActiveTabState(resolveStudentTab(tab));
   const { selectedClass, selectedYear, schedules, agenda, announcements, teachingAnnouncements } = useClassData();
   const [studentProfile, setStudentProfile] = useState<StudentProfile | null>(null);
   const [attendanceSummary, setAttendanceSummary] = useState<StudentAttendanceSummary | null>(null);
+  const [attendanceHistory, setAttendanceHistory] = useState<StudentAttendanceHistory | null>(null);
   const [isLoadingAttendance, setIsLoadingAttendance] = useState(true);
   const authenticatedStudent = studentProfile;
   const studentClassName = studentProfile?.className || selectedClass;
@@ -110,12 +132,14 @@ const StudentDashboard = () => {
     const loadStudentDashboard = async () => {
       setIsLoadingAttendance(true);
       try {
-        const [profileResponse, attendanceResponse] = await Promise.all([
+        const [profileResponse, attendanceResponse, historyResponse] = await Promise.all([
           fetch('/api/student/profile'),
           fetch('/api/student/attendance-summary'),
+          fetch('/api/student/attendance-history'),
         ]);
         if (profileResponse.ok) setStudentProfile(await profileResponse.json());
         if (attendanceResponse.ok) setAttendanceSummary(await attendanceResponse.json());
+        if (historyResponse.ok) setAttendanceHistory(await historyResponse.json());
       } catch (error) {
         console.error('Error fetching student attendance:', error);
       } finally {
@@ -178,6 +202,16 @@ const StudentDashboard = () => {
   const nextSchedule = todaySchedules[0];
   const attendancePercent = attendanceSummary?.monthly.total ? Math.round((attendanceSummary.monthly.Hadir / attendanceSummary.monthly.total) * 100) : null;
 
+  const formatHistoryDate = (date: string) =>
+    new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Jakarta' })
+      .format(new Date(`${date}T12:00:00+07:00`));
+  const leaveWhatsappUrl = buildLeaveWhatsappUrl({
+    phone: attendanceHistory?.homeroomWhatsapp,
+    studentName: attendanceHistory?.studentName || authenticatedStudent?.name || 'Siswa',
+    className: attendanceHistory?.className || studentClassName || '',
+    homeroomName: attendanceHistory?.homeroomName,
+  });
+
   const openBehaviorDetails = () => {
     if (window.matchMedia('(max-width: 767px)').matches) setShowBehaviorModal(true);
     else setActiveTab('behavior');
@@ -211,8 +245,8 @@ const StudentDashboard = () => {
         <nav className="hidden items-center justify-center gap-2 px-4 py-3 md:flex">
           {[
             { id: 'dashboard', label: 'Beranda', icon: User },
-            { id: 'assignments', label: 'Tugas', icon: FileText },
-            { id: 'materials', label: 'Materi', icon: BookOpen },
+            { id: 'belajar', label: 'Belajar', icon: BookOpen },
+            { id: 'presensi', label: 'Presensi', icon: ClipboardCheck },
             { id: 'schedule', label: 'Jadwal', icon: Calendar },
             { id: 'behavior', label: 'Sikap & Prestasi', icon: Award },
           ].map((item) => (
@@ -310,10 +344,10 @@ const StudentDashboard = () => {
                   <div className="flex items-center justify-between"><span className="grid h-11 w-11 place-items-center rounded-full bg-[#EFEAFE] text-[#8B7CF6] dark:bg-violet-950/50"><Calendar className="h-5 w-5" /></span><ChevronRight className="h-4 w-4 text-slate-300" /></div>
                   <p className="mt-4 truncate text-base font-black text-slate-800 dark:text-slate-100">{nextSchedule?.subject || 'Tidak ada jadwal'}</p><p className="text-xs font-semibold text-slate-500 dark:text-slate-400">{nextSchedule ? `${nextSchedule.timeStart}–${nextSchedule.timeEnd}` : `Jadwal ${todayName}`}</p>
                 </button>
-                <div className="rounded-3xl border border-blue-100/70 bg-white p-5 shadow-lg shadow-blue-100/60 dark:border-slate-700 dark:bg-slate-800 dark:shadow-none">
+                <button onClick={() => setActiveTab('presensi')} className="rounded-3xl border border-blue-100/70 bg-white p-5 text-left shadow-lg shadow-blue-100/60 transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-blue-100 dark:border-slate-700 dark:bg-slate-800 dark:shadow-none">
                   <div className="flex items-center justify-between"><span className="grid h-11 w-11 place-items-center rounded-full bg-[#FFE3EE] text-[#E14E8C] dark:bg-rose-950/50"><CalendarX className="h-5 w-5" /></span><span className="rounded-full bg-[#FFE3EE] px-2.5 py-1 text-[11px] font-extrabold text-rose-600 dark:bg-rose-950/50 dark:text-rose-300">Bulan ini</span></div>
-                  <p className="mt-4 text-3xl font-black text-slate-800 dark:text-slate-100">{(attendanceSummary?.monthly.Sakit ?? 0) + (attendanceSummary?.monthly.Izin ?? 0) + (attendanceSummary?.monthly.Alfa ?? 0)} <span className="text-sm font-extrabold text-slate-400">hari</span></p><p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Ketidakhadiran</p><p className="mt-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">Alpa {attendanceSummary?.monthly.Alfa ?? 0} · Sakit {attendanceSummary?.monthly.Sakit ?? 0} · Izin {attendanceSummary?.monthly.Izin ?? 0}</p>
-                </div>
+                  <p className="mt-4 text-3xl font-black text-slate-800 dark:text-slate-100">{(attendanceSummary?.monthly.Sakit ?? 0) + (attendanceSummary?.monthly.Izin ?? 0) + (attendanceSummary?.monthly.Alfa ?? 0)} <span className="text-sm font-extrabold text-slate-400">hari</span></p><p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Ketidakhadiran</p><p className="mt-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">Alpa {attendanceSummary?.monthly.Alfa ?? 0} · Sakit {attendanceSummary?.monthly.Sakit ?? 0} · Izin {attendanceSummary?.monthly.Izin ?? 0}</p><p className="mt-2 text-[11px] font-extrabold text-[#2F8CFF]">Lihat riwayat &amp; berkabar izin →</p>
+                </button>
               </section>
 
               <section>
@@ -349,23 +383,102 @@ const StudentDashboard = () => {
             </div>
           )}
           
-          {activeTab === 'assignments' && (
+          {activeTab === 'belajar' && (
             <div className="max-w-6xl mx-auto space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
               <div className="rounded-3xl border border-blue-100/70 bg-white p-6 shadow-lg shadow-blue-100/60 dark:border-slate-700 dark:bg-slate-800 dark:shadow-none">
-                <h3 className="text-xl font-black text-slate-800 dark:text-slate-100">Tugas Saya</h3>
-                <p className="mt-1 text-sm font-semibold text-slate-500 dark:text-slate-400">Tugas sekarang dikerjakan dan dikumpulkan lewat SIMAK.</p>
+                <h3 className="text-xl font-black text-slate-800 dark:text-slate-100">Belajar</h3>
+                <p className="mt-1 text-sm font-semibold text-slate-500 dark:text-slate-400">Materi, LKPD, dan tugasmu sekarang satu pintu di SIMAK.</p>
               </div>
               <SimakBridgeCard />
             </div>
           )}
 
-          {activeTab === 'materials' && (
-            <div className="max-w-6xl mx-auto space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+          {activeTab === 'presensi' && (
+            <div className="mx-auto max-w-5xl space-y-5 animate-in fade-in slide-in-from-bottom-4 duration-500">
               <div className="rounded-3xl border border-blue-100/70 bg-white p-6 shadow-lg shadow-blue-100/60 dark:border-slate-700 dark:bg-slate-800 dark:shadow-none">
-                <h3 className="text-xl font-black text-slate-800 dark:text-slate-100">Materi Belajar</h3>
-                <p className="mt-1 text-sm font-semibold text-slate-500 dark:text-slate-400">Modul, slide, dan referensi pelajaran sekarang dibagikan lewat SIMAK.</p>
+                <h3 className="flex items-center gap-2 text-xl font-black text-slate-800 dark:text-slate-100">
+                  <span className="grid h-10 w-10 place-items-center rounded-full bg-[#FFE3EE] text-[#E14E8C] dark:bg-rose-950/50"><CalendarX className="h-5 w-5" /></span>
+                  Riwayat Kehadiranku
+                </h3>
+                <p className="mt-2 text-sm font-semibold leading-relaxed text-slate-500 dark:text-slate-400">
+                  Ini catatan kehadiranmu sendiri. Kalau ada tanggal yang menurutmu tidak sesuai, sampaikan ke wali kelas ya — catatan bisa diperiksa dan diperbaiki.
+                </p>
               </div>
-              <SimakBridgeCard />
+
+              {/* Berkabar izin */}
+              <section className="rounded-3xl border border-emerald-100/80 bg-white p-5 shadow-lg shadow-blue-100/60 dark:border-emerald-900/40 dark:bg-slate-800 dark:shadow-none">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-start gap-3">
+                    <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#E4F8EE] text-[#22A35E] dark:bg-emerald-950/50"><MessageCircle className="h-5 w-5" /></span>
+                    <div>
+                      <h4 className="font-extrabold text-slate-800 dark:text-slate-100">Tidak bisa masuk hari ini?</h4>
+                      <p className="mt-0.5 text-xs font-semibold leading-relaxed text-slate-500 dark:text-slate-400">
+                        {leaveWhatsappUrl
+                          ? `Berkabar ke wali kelas${attendanceHistory?.homeroomName ? ` (${attendanceHistory.homeroomName})` : ''} lewat WhatsApp. Teksnya sudah terisi format izin — tinggal kamu lengkapi alasan dan perkiraan kembali, lalu tekan kirim sendiri.`
+                          : 'Nomor WhatsApp wali kelas belum diatur di WebKelas, jadi tombol berkabar belum bisa dipakai. Sampaikan izinmu lewat jalur yang biasa dipakai kelasmu, atau minta wali kelas mengaturnya di Profil Kelas.'}
+                      </p>
+                    </div>
+                  </div>
+                  {leaveWhatsappUrl && (
+                    <a href={leaveWhatsappUrl} target="_blank" rel="noreferrer" className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-[#22A35E] px-5 py-2.5 text-sm font-extrabold text-white shadow-md shadow-emerald-200 transition hover:bg-[#1B8A4E] dark:shadow-none">
+                      <MessageCircle className="h-4 w-4" aria-hidden="true" /> Berkabar izin via WhatsApp
+                    </a>
+                  )}
+                </div>
+              </section>
+
+              {isLoadingAttendance && !attendanceHistory ? (
+                <p className="text-center text-sm font-semibold text-slate-400">Memuat riwayat kehadiran…</p>
+              ) : attendanceHistory ? (
+                <>
+                  {([
+                    { key: 'month', title: 'Bulan ini', range: attendanceHistory.month },
+                    { key: 'semester', title: `Semester ini (sejak ${formatHistoryDate(attendanceHistory.semester.from)})`, range: attendanceHistory.semester },
+                  ] as const).map(({ key, title, range }) => (
+                    <section key={key} className="rounded-3xl border border-blue-100/70 bg-white p-5 shadow-lg shadow-blue-100/60 dark:border-slate-700 dark:bg-slate-800 dark:shadow-none">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <h4 className="font-extrabold text-slate-800 dark:text-slate-100">{title}</h4>
+                        <span className="rounded-full bg-[#DCEBFD] px-3 py-1 text-xs font-extrabold text-[#1668C4] dark:bg-blue-950/50 dark:text-blue-300">
+                          Kehadiran {range.attendancePercent === null ? '—' : `${range.attendancePercent}%`} · Hadir {range.totals.Hadir} dari {range.totals.total} hari tercatat
+                        </span>
+                      </div>
+                      <div className="mt-4 grid grid-cols-3 gap-2 text-center sm:gap-3">
+                        <div className="rounded-3xl bg-[#FFF3D6] p-3 dark:bg-amber-950/30"><p className="text-2xl font-black text-[#E8A100] dark:text-amber-400">{range.totals.Sakit}</p><p className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400">Sakit</p></div>
+                        <div className="rounded-3xl bg-[#DCEBFD] p-3 dark:bg-blue-950/30"><p className="text-2xl font-black text-[#1668C4] dark:text-blue-300">{range.totals.Izin}</p><p className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400">Izin</p></div>
+                        <div className="rounded-3xl bg-[#FFE3EE] p-3 dark:bg-rose-950/30"><p className="text-2xl font-black text-[#E14E8C] dark:text-rose-400">{range.totals.Alfa}</p><p className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400">Alpa</p></div>
+                      </div>
+                      {range.lastAlfaDate && <p className="mt-3 text-xs font-semibold text-slate-500 dark:text-slate-400">Alpa terakhir: {formatHistoryDate(range.lastAlfaDate)}. Kalau kamu sedang kesulitan masuk sekolah, ceritakan ke wali kelas — kamu tidak harus menghadapinya sendiri.</p>}
+                      {range.absences.length ? (
+                        <ul className="mt-3 space-y-2">
+                          {range.absences.map((absence) => (
+                            <li key={`${absence.date}-${absence.status}`} className="flex items-center justify-between gap-3 rounded-2xl border border-blue-50 bg-[#F8FCFF] px-3 py-2.5 dark:border-slate-700 dark:bg-slate-900/40">
+                              <span className="text-sm font-bold text-slate-700 dark:text-slate-200">{formatHistoryDate(absence.date)}</span>
+                              <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-extrabold ${absence.status === 'Alfa' ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300' : absence.status === 'Sakit' ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300' : 'bg-blue-100 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'}`}>{absence.status === 'Alfa' ? 'Alpa' : absence.status}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="mt-3 flex items-center gap-2 text-sm font-bold text-emerald-700 dark:text-emerald-300"><CheckSquare className="h-4 w-4" /> Tidak ada ketidakhadiran tercatat pada rentang ini. Pertahankan ya!</p>
+                      )}
+                    </section>
+                  ))}
+
+                  <section className="rounded-3xl border border-blue-100/70 bg-white p-5 shadow-lg shadow-blue-100/60 dark:border-slate-700 dark:bg-slate-800 dark:shadow-none">
+                    <h4 className="font-extrabold text-slate-800 dark:text-slate-100">Presensi ibadah semester ini</h4>
+                    <p className="mt-0.5 text-xs font-semibold text-slate-500 dark:text-slate-400">Dicatat terpisah dari kehadiran harian di atas.</p>
+                    <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                      {attendanceHistory.worship.map((item) => (
+                        <div key={item.type} className="rounded-2xl border border-blue-50 bg-[#F8FCFF] p-3 dark:border-slate-700 dark:bg-slate-900/40">
+                          <p className="text-sm font-extrabold capitalize text-slate-800 dark:text-slate-100">{item.type}</p>
+                          <p className="mt-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">Sholat {item.Sholat} · Berhalangan {item.Berhalangan} · Alpa {item.Alfa} dari {item.total} catatan</p>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                </>
+              ) : (
+                <p className="text-center text-sm font-semibold text-slate-400">Riwayat kehadiran belum bisa dimuat. Coba muat ulang halaman ini.</p>
+              )}
             </div>
           )}
 
@@ -628,8 +741,8 @@ const StudentDashboard = () => {
       <nav className="fixed bottom-0 left-0 right-0 z-40 flex items-center justify-around border-t border-blue-100 bg-white/95 px-1 py-2 shadow-lg backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/95 md:hidden">
         {[
           { id: 'dashboard', label: 'Beranda', icon: User },
-          { id: 'materials', label: 'Materi', icon: BookOpen },
-          { id: 'assignments', label: 'Tugas', icon: FileText },
+          { id: 'belajar', label: 'Belajar', icon: BookOpen },
+          { id: 'presensi', label: 'Presensi', icon: ClipboardCheck },
           { id: 'behavior', label: 'Sikap & Prestasi', icon: Award },
         ].map((item) => (
           <button

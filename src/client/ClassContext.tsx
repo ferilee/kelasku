@@ -114,6 +114,7 @@ export interface ClassData {
   galleryItems: GalleryItem[];
   heroImage: string;
   homeroomTeacherPhoto: string;
+  homeroomWhatsapp: string;
   quote: { text: string; author: string };
   stats: { attendance: string; averageGrade: string; totalStudents: string; };
   classId: string | null;
@@ -130,7 +131,7 @@ export interface ClassData {
   resetHeroImage: () => Promise<void>;
   updateHomeroomTeacherPhoto: (imageUrl: string) => Promise<void>;
   resetHomeroomTeacherPhoto: () => Promise<void>;
-  updateClassProfile: (className: string, academicYear: string) => Promise<void>;
+  updateClassProfile: (className: string, academicYear: string, homeroomWhatsapp?: string) => Promise<void>;
   saveClassOfficer: (userId: string, role: string) => Promise<void>;
   removeClassOfficer: (id: string) => Promise<void>;
   updateOfficerDuties: (duties: OfficerDuty[]) => Promise<void>;
@@ -191,7 +192,8 @@ const emptyData = {
   gradeTrend: [] as GradeTrendEntry[],
   galleryItems: [] as GalleryItem[],
   heroImage: '',
-  homeroomTeacherPhoto: ''
+  homeroomTeacherPhoto: '',
+  homeroomWhatsapp: ''
 };
 
 export const ClassContext = createContext<ClassData | undefined>(undefined);
@@ -244,6 +246,7 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
         galleryItems: json.galleryItems || [],
         heroImage: json.heroImage || '/hero-default.svg',
         homeroomTeacherPhoto: json.homeroomTeacherPhoto || '/wali-kelas-placeholder.svg',
+        homeroomWhatsapp: json.homeroomWhatsapp || '',
         quote: json.quote || { text: '', author: '' },
         stats: json.stats || { attendance: '—', averageGrade: '—', totalStudents: '—' },
       });
@@ -314,9 +317,9 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
     await fetchClassData();
   };
 
-  const updateClassProfile = async (className: string, academicYear: string) => {
+  const updateClassProfile = async (className: string, academicYear: string, homeroomWhatsapp?: string) => {
     const response = await fetch('/api/page-settings/class-profile', {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ classId, className, academicYear })
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ classId, className, academicYear, homeroomWhatsapp })
     });
     if (!response.ok) throw new Error((await response.json()).error || 'Gagal menyimpan pengaturan kelas');
     await fetchClassData();

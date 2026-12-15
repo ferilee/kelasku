@@ -4468,9 +4468,10 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                   const target = e.target as typeof e.target & {
                     classNameInput: { value: string };
                     yearInput: { value: string };
+                    homeroomWhatsappInput: { value: string };
                   };
                   try {
-                    await classData.updateClassProfile(target.classNameInput.value, target.yearInput.value);
+                    await classData.updateClassProfile(target.classNameInput.value, target.yearInput.value, target.homeroomWhatsappInput.value);
                     notify('Pengaturan kelas berhasil disimpan untuk semua browser.');
                   } catch (error) {
                     notify(error instanceof Error ? error.message : 'Gagal menyimpan pengaturan kelas.');
@@ -4498,6 +4499,17 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                       className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl px-4 py-3 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
                       required
                     />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">WhatsApp Wali Kelas (untuk berkabar izin siswa)</label>
+                    <input
+                      type="tel"
+                      name="homeroomWhatsappInput"
+                      defaultValue={classData.homeroomWhatsapp || ''}
+                      placeholder="Contoh: 081234567890 (kosongkan bila belum diatur)"
+                      className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl px-4 py-3 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
+                    />
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Nomor ini dipakai tombol “Berkabar izin” di halaman siswa. Siswa tetap menekan kirim sendiri di WhatsApp-nya; tidak ada pesan terkirim otomatis.</p>
                   </div>
 
                   <button 

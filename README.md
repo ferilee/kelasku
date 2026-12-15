@@ -36,3 +36,17 @@ If you modify the database schema:
   bun run db:generate
   ```
 
+
+## Akun pertama dan login
+
+Tidak ada akun atau kata sandi bawaan. Pada basis data kosong, isi
+`WEBKELAS_INITIAL_ADMIN_IDENTIFIER` dan `WEBKELAS_INITIAL_ADMIN_PASSWORD`
+(10–128 karakter; `WEBKELAS_INITIAL_ADMIN_NAME` opsional) sebelum start
+pertama, lalu kosongkan lagi sesudah admin pertama berhasil masuk. Basis
+data yang sudah berisi mengabaikan variabel itu.
+
+Siswa masuk dengan akun RUAS; kata sandi lokal baris siswa acak dan tidak
+diketahui siapa pun. Akun guru/BK baru diberi kata sandi awal minimal 10
+karakter oleh pembuatnya, disampaikan langsung, lalu diganti pemiliknya
+sesudah masuk. Semua jalur login dibatasi 5 kegagalan per 15 menit per IP
+dan identitas.

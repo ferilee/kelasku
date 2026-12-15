@@ -582,37 +582,43 @@ function studentFallbackWindowOpen(): boolean {
   return jakartaTodayString() <= STUDENT_FALLBACK_UNTIL;
 }
 
-// Failed-attempt limit for the student pathways only (SIMAK's numbers:
-// 5 failures per 15 minutes per IP + username, in memory). Teacher/admin
-// sign-ins are never limited, and successful attempts are not counted.
-const STUDENT_LOGIN_MAX_FAILURES = 5;
-const STUDENT_LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const studentLoginFailures = new Map<string, { count: number; windowStartedAt: number }>();
+// Failed-attempt limit for every sign-in pathway (staff, admin, BK, and
+// students alike; SIMAK's numbers: 5 failures per 15 minutes per IP +
+// identifier, in memory). Checked before any account lookup so the limit
+// and the generic error never reveal whether an account exists. A verified
+// password clears the count; successful attempts are not counted.
+const LOGIN_MAX_FAILURES = 5;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const loginFailures = new Map<string, { count: number; windowStartedAt: number }>();
 
-function studentLoginFailureKey(ip: string, identifier: string) {
+function loginFailureKey(ip: string, identifier: string) {
   return `${ip}|${identifier.toLowerCase()}`;
 }
 
-function isStudentLoginRateLimited(ip: string, identifier: string): boolean {
-  const key = studentLoginFailureKey(ip, identifier);
-  const entry = studentLoginFailures.get(key);
+function isLoginRateLimited(ip: string, identifier: string): boolean {
+  const key = loginFailureKey(ip, identifier);
+  const entry = loginFailures.get(key);
   if (!entry) return false;
-  if (Date.now() - entry.windowStartedAt > STUDENT_LOGIN_WINDOW_MS) {
-    studentLoginFailures.delete(key);
+  if (Date.now() - entry.windowStartedAt > LOGIN_WINDOW_MS) {
+    loginFailures.delete(key);
     return false;
   }
-  return entry.count >= STUDENT_LOGIN_MAX_FAILURES;
+  return entry.count >= LOGIN_MAX_FAILURES;
 }
 
-function recordStudentLoginFailure(ip: string, identifier: string) {
-  const key = studentLoginFailureKey(ip, identifier);
+function recordLoginFailure(ip: string, identifier: string) {
+  const key = loginFailureKey(ip, identifier);
   const now = Date.now();
-  const entry = studentLoginFailures.get(key);
-  if (!entry || now - entry.windowStartedAt > STUDENT_LOGIN_WINDOW_MS) {
-    studentLoginFailures.set(key, { count: 1, windowStartedAt: now });
+  const entry = loginFailures.get(key);
+  if (!entry || now - entry.windowStartedAt > LOGIN_WINDOW_MS) {
+    loginFailures.set(key, { count: 1, windowStartedAt: now });
   } else {
     entry.count += 1;
   }
+}
+
+function clearLoginFailures(ip: string, identifier: string) {
+  loginFailures.delete(loginFailureKey(ip, identifier));
 }
 
 function clientIpAddress(c: { req: { header: (name: string) => string | undefined } }): string {
@@ -623,25 +629,54 @@ function clientIpAddress(c: { req: { header: (name: string) => string | undefine
 
 type UserRow = typeof users.$inferSelect;
 
-// The pre-change local password check, kept byte-for-byte in behaviour
-// (Bun hash when the stored value is a hash, legacy plaintext comparison
-// otherwise, with the automatic upgrade to a Bun hash on success). Used by
-// teacher/admin sign-in, the dated student fallback, and the rollback mode.
+// New staff passwords only (initial, bootstrap, and changes). Existing
+// passwords keep working whatever their length, so nobody is locked out.
+const PASSWORD_MIN_LENGTH = 10;
+const PASSWORD_MAX_LENGTH = 128;
+const isAcceptableNewPassword = (value: string) =>
+  value.length >= PASSWORD_MIN_LENGTH && value.length <= PASSWORD_MAX_LENGTH;
+
+// A stored value is a hash only when it carries a real Bun.password format
+// prefix (argon2 or bcrypt). Merely starting with '$' is not enough: a
+// legacy plaintext password may do that too, and must stay usable.
+const isPasswordHash = (value: string) => /^\$(?:argon2(?:id|i|d)|2[aby])\$/.test(value);
+
+// Student rows need a non-null local password column, but student identity
+// belongs to RUAS: store a hash of random bytes nobody knows, so the local
+// password can never be typed, shared, or guessed.
+const unusablePasswordHash = () =>
+  Bun.password.hash(`${crypto.randomUUID()}.${crypto.randomUUID()}`);
+
+// Local password check: Bun hash when the stored value is a hash, legacy
+// plaintext comparison otherwise (startup hashes plaintext rows, so this
+// is only a safety net), upgrading to a hash on success. Used by
+// staff/admin sign-in, the dated student fallback, and the rollback mode.
 async function verifyLocalPassword(user: UserRow, password: string): Promise<boolean> {
   const storedPassword = user.passwordHash;
-  const validPassword = storedPassword.startsWith('$')
-    ? await Bun.password.verify(password, storedPassword)
-    : storedPassword === password;
-  if (validPassword && !storedPassword.startsWith('$')) {
-    await db.update(users).set({ passwordHash: await Bun.password.hash(password) }).where(eq(users.id, user.id));
+  if (isPasswordHash(storedPassword)) {
+    return Bun.password.verify(password, storedPassword).catch(() => false);
   }
-  return validPassword;
+  if (storedPassword !== password) return false;
+  await db.update(users).set({ passwordHash: await Bun.password.hash(password) }).where(eq(users.id, user.id));
+  return true;
+}
+
+// One startup pass hashes any legacy plaintext password in place. Hashing
+// the stored value itself keeps every owner's password exactly as it was,
+// so nobody is locked out and nothing is rotated automatically.
+async function hashLegacyPlaintextPasswords() {
+  const rows = await db.select({ id: users.id, passwordHash: users.passwordHash }).from(users);
+  for (const row of rows) {
+    if (!isPasswordHash(row.passwordHash)) {
+      await db.update(users).set({ passwordHash: await Bun.password.hash(row.passwordHash) }).where(eq(users.id, row.id));
+    }
+  }
 }
 
 // Issues the ordinary WebKelas session for an authenticated row — the same
 // cookie, lifetime, and student activity bookkeeping as before this change.
 async function issueSession(c: any, user: UserRow): Promise<AuthUser> {
-  const token = crypto.randomUUID();
+  const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
   const roleRows = await db.select({ role: userRoles.role }).from(userRoles).where(eq(userRoles.userId, user.id));
   const roles = [...new Set([
     ...roleRows.map((item) => item.role as AuthUser['roles'][number]),
@@ -892,50 +927,32 @@ function schedulesOverlap(firstStart: string, firstEnd: string, secondStart: str
 // Helper to seed data if database is empty
 async function seedIfNeeded() {
   try {
-    const existingUsers = await db.select().from(users);
+    await hashLegacyPlaintextPasswords();
+
+    // No seeded accounts or shared passwords. An empty database gets its
+    // first admin only from environment variables the owner sets
+    // deliberately (see .env.example); without them it stays empty rather
+    // than opening with a known login. Existing databases never read
+    // these variables.
+    const existingUsers = await db.select({ id: users.id }).from(users).limit(1);
     if (existingUsers.length === 0) {
-      await db.insert(users).values([
-        {
-          name: 'Bpk. Ferilee',
+      const identifier = (process.env.WEBKELAS_INITIAL_ADMIN_IDENTIFIER || '').trim();
+      const password = process.env.WEBKELAS_INITIAL_ADMIN_PASSWORD || '';
+      const name = (process.env.WEBKELAS_INITIAL_ADMIN_NAME || '').trim() || 'Admin WebKelas';
+      if (identifier && isAcceptableNewPassword(password)) {
+        await db.insert(users).values({
+          name,
           role: 'admin',
-          identifier: 'Ferilee',
-          passwordHash: 'F3r!-lee',
+          identifier,
+          passwordHash: await Bun.password.hash(password),
           gender: 'L',
           status: 'Aktif',
-        },
-        {
-          name: 'Ahmad Fauzi',
-          role: 'student',
-          identifier: '10029381',
-          passwordHash: '123456',
-          gender: 'L',
-          status: 'Aktif',
-        },
-        {
-          name: 'Citra Kirana',
-          role: 'student',
-          identifier: '10029382',
-          passwordHash: '123456',
-          gender: 'P',
-          status: 'Aktif',
-        },
-        {
-          name: 'Budi Santoso',
-          role: 'student',
-          identifier: '10029383',
-          passwordHash: '123456',
-          gender: 'L',
-          status: 'Aktif',
-        },
-        {
-          name: 'Dewi Lestari',
-          role: 'student',
-          identifier: '10029384',
-          passwordHash: '123456',
-          gender: 'P',
-          status: 'Aktif',
-        },
-      ]);
+        });
+      } else if (identifier || password) {
+        console.error('Bootstrap admin dilewati: WEBKELAS_INITIAL_ADMIN_IDENTIFIER dan kata sandi awal 10-128 karakter wajib diisi bersama.');
+      } else {
+        console.error('Basis data kosong dan WEBKELAS_INITIAL_ADMIN_IDENTIFIER/WEBKELAS_INITIAL_ADMIN_PASSWORD belum diisi; tidak ada akun yang dibuat.');
+      }
     }
 
     // P1: announcement/agenda examples are no longer seeded. They used to
@@ -971,38 +988,15 @@ async function seedIfNeeded() {
       ].map((schedule) => ({ ...schedule, classId: defaultClass[0].id })));
     }
 
-    const existingBehavior = await db.select().from(behaviorRecords);
-    if (existingBehavior.length === 0) {
-      await db.insert(behaviorRecords).values([
-        { studentId: 2, type: 'positif', points: 10, category: 'Sopan Santun', description: 'Membantu guru merapikan ruang kelas setelah selesai jam pelajaran.', date: '2026-07-20' },
-        { studentId: 2, type: 'negatif', points: 5, category: 'Kedisiplinan', description: 'Terlambat masuk kelas selama 15 menit tanpa alasan.', date: '2026-07-21' },
-        { studentId: 3, type: 'positif', points: 15, category: 'Tanggung Jawab', description: 'Menyelesaikan tugas kelompok sebagai ketua kelompok dengan sangat baik.', date: '2026-07-19' },
-      ]);
-    }
-
-    const existingAchievements = await db.select().from(achievements);
-    if (existingAchievements.length === 0) {
-      await db.insert(achievements).values([
-        { studentId: 2, title: 'Juara 2 Lomba Matematika Tingkat Kota', level: 'Kabupaten', rank: 'Juara 2', date: '2026-07-15', description: 'Memenangkan medali perak dalam olimpiade matematika tingkat kota.' },
-        { studentId: 3, title: 'Juara 1 Lomba Pidato Bahasa Inggris', level: 'Provinsi', rank: 'Juara 1', date: '2026-07-10', description: 'Memperoleh predikat pidato terbaik tingkat provinsi.' },
-      ]);
-    }
+    // Sample behaviour, achievement, and officer rows are no longer
+    // seeded either: they pointed at seeded student ids and would return
+    // whenever those tables emptied.
 
     const existingSubjects = await db.select().from(subjects);
     if (existingSubjects.length === 0) {
       await db.insert(subjects).values([
         { name: 'Matematika' }, { name: 'Bahasa Indonesia' }, { name: 'IPA' },
         { name: 'IPS' }, { name: 'Bahasa Inggris' }, { name: 'PABP' }, { name: 'PPKn' },
-      ]);
-    }
-
-    const existingOfficers = await db.select().from(classOfficers);
-    if (existingOfficers.length === 0) {
-      await db.insert(classOfficers).values([
-        { userId: 2, role: 'Ketua Kelas' },
-        { userId: 3, role: 'Wakil Ketua' },
-        { userId: 4, role: 'Sekretaris' },
-        { userId: 5, role: 'Bendahara' },
       ]);
     }
 
@@ -1057,6 +1051,11 @@ app.post('/api/auth/login', async (c) => {
     const password = typeof body.password === 'string' ? body.password : '';
     if (!identifier || !password) return c.json({ error: 'Username atau password salah.' }, 401);
 
+    const ip = clientIpAddress(c);
+    if (isLoginRateLimited(ip, identifier)) {
+      return c.json({ error: 'Terlalu banyak percobaan login. Coba lagi nanti.' }, 429);
+    }
+
     const accountRows = await db.select().from(users).where(and(eq(users.identifier, identifier), eq(users.status, 'Aktif'))).limit(1);
     const localAccount = accountRows[0] || null;
 
@@ -1067,17 +1066,16 @@ app.post('/api/auth/login', async (c) => {
     const studentFlow = RUAS_LOGIN_ENABLED && (!localAccount || localAccount.role === 'student');
 
     if (!studentFlow) {
-      if (!localAccount) return c.json({ error: 'Username atau password salah.' }, 401);
-      if (!(await verifyLocalPassword(localAccount, password))) return c.json({ error: 'Username atau password salah.' }, 401);
+      if (!localAccount || !(await verifyLocalPassword(localAccount, password))) {
+        recordLoginFailure(ip, identifier);
+        return c.json({ error: 'Username atau password salah.' }, 401);
+      }
+      clearLoginFailures(ip, identifier);
       const sessionUser = await issueSession(c, localAccount);
       return c.json({ user: sessionUser });
     }
 
     // --- Student pathways (RUAS primary, dated local fallback) ---
-    const ip = clientIpAddress(c);
-    if (isStudentLoginRateLimited(ip, identifier)) {
-      return c.json({ error: 'Terlalu banyak percobaan login. Coba lagi nanti.' }, 429);
-    }
     const digitsOnly = /^\d+$/.test(identifier);
 
     if (digitsOnly) {
@@ -1086,16 +1084,17 @@ app.post('/api/auth/login', async (c) => {
       // after the window it is refused without any verification at all,
       // so students are pointed at their RUAS account instead.
       if (!localAccount) {
-        recordStudentLoginFailure(ip, identifier);
+        recordLoginFailure(ip, identifier);
         return c.json({ error: 'Username atau password salah.' }, 401);
       }
       if (!studentFallbackWindowOpen()) {
         return c.json({ error: 'Masa penggunaan NIS dan kata sandi lama WebKelas telah berakhir. Masuklah dengan username dan kata sandi akun RUAS Anda.' }, 401);
       }
       if (!(await verifyLocalPassword(localAccount, password))) {
-        recordStudentLoginFailure(ip, identifier);
+        recordLoginFailure(ip, identifier);
         return c.json({ error: 'Username atau password salah.' }, 401);
       }
+      clearLoginFailures(ip, identifier);
       await recordLocalFallbackLogin(localAccount.id);
       const sessionUser = await issueSession(c, localAccount);
       return c.json({ user: sessionUser, loginPathway: 'local-fallback' });
@@ -1112,9 +1111,10 @@ app.post('/api/auth/login', async (c) => {
       throw error;
     }
     if (!ruasResult) {
-      recordStudentLoginFailure(ip, identifier);
+      recordLoginFailure(ip, identifier);
       return c.json({ error: 'Username atau password salah.' }, 401);
     }
+    clearLoginFailures(ip, identifier);
     if (ruasResult.role !== 'participant') {
       return c.json({ error: 'Akun ini adalah akun guru/staf RUAS. Dashboard siswa hanya untuk akun murid; guru masuk dengan akun WebKelas seperti biasa.' }, 403);
     }
@@ -1146,7 +1146,8 @@ app.post('/api/auth/login', async (c) => {
       // window is open. The usual case here is a student whose NIS row
       // carries the same identifier they typed.
       if (studentFallbackWindowOpen() && localAccount && (await verifyLocalPassword(localAccount, password))) {
-        await recordLocalFallbackLogin(localAccount.id);
+        clearLoginFailures(ip, identifier);
+      await recordLocalFallbackLogin(localAccount.id);
         const sessionUser = await issueSession(c, localAccount);
         return c.json({ user: sessionUser, loginPathway: 'local-fallback' });
       }
@@ -1180,17 +1181,19 @@ app.put('/api/auth/password', async (c) => {
     const body = await c.req.json();
     const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
     const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
-    if (!currentPassword || newPassword.length < 6 || newPassword.length > 128) {
-      return c.json({ error: 'Password baru harus terdiri dari 6–128 karakter.' }, 400);
+    if (!currentPassword || !isAcceptableNewPassword(newPassword)) {
+      return c.json({ error: `Password baru harus terdiri dari ${PASSWORD_MIN_LENGTH}–${PASSWORD_MAX_LENGTH} karakter.` }, 400);
     }
     if (currentPassword === newPassword) return c.json({ error: 'Password baru harus berbeda dari password saat ini.' }, 400);
-    const account = await db.select({ passwordHash: users.passwordHash }).from(users).where(eq(users.id, authenticatedUser.id)).limit(1);
+    const account = await db.select().from(users).where(eq(users.id, authenticatedUser.id)).limit(1);
     if (!account[0]) return c.json({ error: 'Akun tidak ditemukan.' }, 404);
-    const validPassword = account[0].passwordHash.startsWith('$')
-      ? await Bun.password.verify(currentPassword, account[0].passwordHash)
-      : currentPassword === account[0].passwordHash;
-    if (!validPassword) return c.json({ error: 'Password saat ini tidak sesuai.' }, 401);
+    if (!(await verifyLocalPassword(account[0], currentPassword))) return c.json({ error: 'Password saat ini tidak sesuai.' }, 401);
     await db.update(users).set({ passwordHash: await Bun.password.hash(newPassword) }).where(eq(users.id, authenticatedUser.id));
+    // A changed password ends every other session of this account.
+    const currentToken = getCookie(c, 'webkelas_session');
+    for (const [token, session] of activeSessions) {
+      if (session.user.id === authenticatedUser.id && token !== currentToken) activeSessions.delete(token);
+    }
     return c.json({ success: true });
   } catch (err: any) {
     return c.json({ error: err.message }, 500);
@@ -1456,12 +1459,19 @@ app.get('/api/teachers', async (c) => {
 
 app.post('/api/teachers', async (c) => {
   try {
+    const actor = getAuthenticatedUser(c);
+    if (!actor || !canManageClass(actor)) return c.json({ error: 'Akun staf hanya dapat dibuat admin atau wali kelas.' }, 403);
     const body = await c.req.json();
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const identifier = typeof body.identifier === 'string' ? body.identifier.trim() : '';
     const accountRole = body.accountRole === 'counselor' ? 'counselor' : 'teacher';
+    const initialPassword = typeof body.initialPassword === 'string' ? body.initialPassword : '';
     if (!name || !identifier) return c.json({ error: 'Nama dan identitas akun wajib diisi.' }, 400);
-    const inserted = await db.insert(users).values({ name, role: accountRole, identifier, passwordHash: await Bun.password.hash('123456'), gender: body.gender === 'P' ? 'P' : 'L', status: 'Aktif' }).returning();
+    // The creator sets a strong initial password and hands it over
+    // directly; there is no shared default. The owner changes it after
+    // first sign-in through the ordinary change-password form.
+    if (!isAcceptableNewPassword(initialPassword)) return c.json({ error: `Kata sandi awal harus terdiri dari ${PASSWORD_MIN_LENGTH}–${PASSWORD_MAX_LENGTH} karakter.` }, 400);
+    const inserted = await db.insert(users).values({ name, role: accountRole, identifier, passwordHash: await Bun.password.hash(initialPassword), gender: body.gender === 'P' ? 'P' : 'L', status: 'Aktif' }).returning();
     await db.insert(userRoles).values({ userId: inserted[0].id, role: accountRole }).onConflictDoNothing();
     return c.json({ id: inserted[0].id.toString() }, 201);
   } catch (err: any) { return c.json({ error: 'Identitas guru sudah digunakan atau data tidak valid.' }, 400); }
@@ -1469,6 +1479,8 @@ app.post('/api/teachers', async (c) => {
 
 app.delete('/api/teachers/:id', async (c) => {
   try {
+    const actor = getAuthenticatedUser(c);
+    if (!actor || !canManageClass(actor)) return c.json({ error: 'Akun staf hanya dapat dihapus admin atau wali kelas.' }, 403);
     const id = Number(c.req.param('id'));
     const linked = await db.select({ id: teachingAssignments.id }).from(teachingAssignments).where(eq(teachingAssignments.teacherId, id)).limit(1);
     if (linked.length) return c.json({ error: 'Guru masih memiliki penugasan mengajar.' }, 409);
@@ -2547,6 +2559,8 @@ async function resolveRuasUsernameForSave(rawValue: unknown, excludeUserId?: num
 // Add a new student
 app.post('/api/students', async (c) => {
   try {
+    const actor = getAuthenticatedUser(c);
+    if (!actor || !canManageClass(actor)) return c.json({ error: 'Data siswa hanya dapat ditambah admin atau wali kelas.' }, 403);
     const body = await c.req.json();
     const classId = Number(body.classId);
     const classItem = await db.select({ id: classes.id }).from(classes).where(eq(classes.id, classId)).limit(1);
@@ -2562,7 +2576,7 @@ app.post('/api/students', async (c) => {
       name: body.name,
       role: 'student',
       identifier: body.nisn || ('10' + Math.floor(Math.random() * 1000000)),
-      passwordHash: '123456',
+      passwordHash: await unusablePasswordHash(),
       gender: body.gender || 'L',
       status: statusFields.status,
       statusReason: statusFields.statusReason,

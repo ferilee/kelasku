@@ -410,6 +410,8 @@ addColumnIfMissing('users', 'ruas_username', 'ruas_username TEXT');
 addColumnIfMissing('users', 'last_local_login_at', 'last_local_login_at TEXT');
 addColumnIfMissing('users', 'status_reason', 'status_reason TEXT');
 addColumnIfMissing('users', 'status_effective_date', 'status_effective_date TEXT');
+addColumnIfMissing('users', 'student_phone', 'student_phone TEXT');
+addColumnIfMissing('users', 'parent_phone', 'parent_phone TEXT');
 addColumnIfMissing('student_login_events', 'link_method', 'link_method TEXT');
 addColumnIfMissing('announcements', 'valid_until', 'valid_until TEXT');
 addColumnIfMissing('behavior_records', 'subject', 'subject TEXT');
@@ -425,6 +427,25 @@ addColumnIfMissing('assignments', 'file_original_name', 'file_original_name TEXT
 addColumnIfMissing('assignments', 'file_mime_type', 'file_mime_type TEXT');
 addColumnIfMissing('assignments', 'file_size_bytes', 'file_size_bytes INTEGER');
 addColumnIfMissing('assignments', 'published_at', 'published_at INTEGER');
+
+// W4: contact notes for the homeroom contact queue (additive table).
+sqlite.run(`
+  CREATE TABLE IF NOT EXISTS student_contact_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL REFERENCES users(id),
+    class_id INTEGER NOT NULL REFERENCES classes(id),
+    contact_date TEXT NOT NULL,
+    target TEXT NOT NULL,
+    channel TEXT NOT NULL DEFAULT 'wa',
+    summary TEXT NOT NULL,
+    agreement TEXT,
+    follow_up_date TEXT,
+    trigger_stage INTEGER,
+    trigger_last_alfa_date TEXT,
+    recorded_by INTEGER NOT NULL REFERENCES users(id),
+    created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+  );
+`);
 
 // Link legacy schedules to a teacher account when the old free-text name is
 // an exact match and that teacher is assigned to the same class and subject.

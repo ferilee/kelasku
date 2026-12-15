@@ -8,6 +8,7 @@ import { useModalAccessibility } from './useModalAccessibility';
 import { UTILITY_STEP, KNOWN_TABS, deriveWizardPosition, findWizardStep, findWizardSub, readWizardUrlNav, wizardStepsForMode, type WizardStep, type WizardSub, type WizardNavPatch } from './wizardSteps';
 import { DEFAULT_TEACHING_LOCATION, laporanCategoryParam, resolveTeachingLocationFromSearch, type KelasSayaSection, type TeachingJadwalView, type TeachingLaporanCategory, type TeachingLocation, type TeachingView } from './teachingNav';
 import { formatJakartaDateLong, getJakartaDateValue, getJakartaNow, jakartaGreeting } from './scheduleTime';
+import HomeroomToday from './HomeroomToday';
 
 const BEHAVIOR_DESCRIPTION_EXAMPLES: Record<'positif' | 'negatif', Record<string, string[]>> = {
   positif: {
@@ -889,6 +890,8 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
   const [deactivateReason, setDeactivateReason] = useState('mengundurkan_diri');
   const [deactivateEffectiveDate, setDeactivateEffectiveDate] = useState('');
   const [manualClassId, setManualClassId] = useState('');
+  const [manualStudentPhone, setManualStudentPhone] = useState('');
+  const [manualParentPhone, setManualParentPhone] = useState('');
   const [showLearningProfileModal, setShowLearningProfileModal] = useState(false);
   const [selectedLearningStudent, setSelectedLearningStudent] = useState<Student | null>(null);
   const [learningProfileData, setLearningProfileData] = useState<StudentLearningData | null>(null);
@@ -2384,6 +2387,8 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
     setManualStatusReason(student.statusReason || 'mengundurkan_diri');
     setManualStatusEffectiveDate(student.statusEffectiveDate || '');
     setManualClassId(student.classId || classData.classId || '');
+    setManualStudentPhone(student.studentPhone || '');
+    setManualParentPhone(student.parentPhone || '');
     setEditingStudent(student);
     setShowAddModal(true);
   };
@@ -3208,6 +3213,15 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
               {workspaceView === 'overview' && isLoadingWorkspace && <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-slate-400 dark:border-slate-700 dark:bg-slate-800">Memuat ruang kerja…</div>}
               {workspaceView === 'overview' && !isLoadingWorkspace && workspaceMode === 'teaching' && hariIniPanel}
               {workspaceView === 'overview' && !isLoadingWorkspace && isHomeroomShell && <>
+                {workspaceMode === 'homeroom' && classData.classId && (
+                  <HomeroomToday
+                    classId={classData.classId}
+                    onOpenAttendance={() => setActiveTab('attendance')}
+                    onOpenRecap={(studentName) => { setReportCategory('attendance'); setReportSearch(studentName); setActiveTab('reports'); }}
+                    onOpenCases={() => { setMonitoringSubTab('cases'); setActiveTab('monitoring'); }}
+                    notify={notify}
+                  />
+                )}
                 <section className="rounded-2xl border border-blue-100 bg-blue-50/60 p-5 shadow-sm dark:border-blue-900/50 dark:bg-blue-950/20">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div>
@@ -4020,6 +4034,8 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                       setManualGender('L');
                       setManualStatus('Aktif');
                       setManualClassId(classData.classId || '');
+                      setManualStudentPhone('');
+                      setManualParentPhone('');
                       setEditingStudent(null);
                       setShowAddModal(true);
                     }}
@@ -5800,6 +5816,8 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                     status: manualStatus,
                     statusReason: manualStatus === 'Nonaktif' ? manualStatusReason as Student['statusReason'] : null,
                     statusEffectiveDate: manualStatus === 'Nonaktif' && manualStatusEffectiveDate ? manualStatusEffectiveDate : null,
+                    studentPhone: manualStudentPhone.trim() || null,
+                    parentPhone: manualParentPhone.trim() || null,
                     classId: manualClassId,
                   });
                   notify('Siswa berhasil diperbarui!', 'success');
@@ -5813,6 +5831,8 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                     status: manualStatus,
                     statusReason: manualStatus === 'Nonaktif' ? manualStatusReason as Student['statusReason'] : null,
                     statusEffectiveDate: manualStatus === 'Nonaktif' && manualStatusEffectiveDate ? manualStatusEffectiveDate : null,
+                    studentPhone: manualStudentPhone.trim() || null,
+                    parentPhone: manualParentPhone.trim() || null,
                     classId: manualClassId,
                   });
                   notify('Siswa berhasil ditambahkan!', 'success');
@@ -5908,6 +5928,18 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                   </select>
                 </div>
               </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">WhatsApp Siswa (opsional)</label>
+                  <input type="tel" value={manualStudentPhone} onChange={(e) => setManualStudentPhone(e.target.value)} placeholder="Contoh: 081234567890" className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl px-4 py-3 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all placeholder-slate-400" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">WhatsApp Orang Tua (opsional)</label>
+                  <input type="tel" value={manualParentPhone} onChange={(e) => setManualParentPhone(e.target.value)} placeholder="Contoh: 081234567890" className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl px-4 py-3 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all placeholder-slate-400" />
+                </div>
+              </div>
+              <p className="-mt-2 text-xs text-slate-400">Hanya untuk tautan WhatsApp di antrean hubungi wali kelas. Kosongkan bila belum tercatat.</p>
 
               {manualStatus === 'Nonaktif' && (
                 <div className="grid grid-cols-2 gap-4">

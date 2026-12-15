@@ -25,6 +25,11 @@ export const users = sqliteTable('users', {
   // for Aktif students; reactivating clears them.
   statusReason: text('status_reason', { enum: ['mengundurkan_diri', 'pindah', 'lulus', 'lainnya'] }),
   statusEffectiveDate: text('status_effective_date'),
+  // W4: optional WhatsApp numbers recorded by the homeroom teacher, used
+  // only to build a wa.me link from the contact queue. Null = not recorded,
+  // and no link is shown. Never derived from the NIS/identifier.
+  studentPhone: text('student_phone'),
+  parentPhone: text('parent_phone'),
   classId: integer('class_id'),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
 });
@@ -417,3 +422,23 @@ export const studentLearningInterventionEvaluations = sqliteTable('student_learn
 }, (table) => ({
   interventionStudentUnique: uniqueIndex('student_learning_intervention_evaluation_unique').on(table.interventionId, table.studentId),
 }));
+
+// W4: light contact notes from the homeroom "antrean hubungi" (SOP ladder).
+// One row per contact with the student, a parent, or BK/kesiswaan. The
+// trigger fields remember which alpha signal the contact answered, so the
+// same signal can quiet down until a new Alfa or the follow-up date passes.
+export const studentContactNotes = sqliteTable('student_contact_notes', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  studentId: integer('student_id').notNull().references(() => users.id),
+  classId: integer('class_id').notNull().references(() => classes.id),
+  contactDate: text('contact_date').notNull(), // YYYY-MM-DD
+  target: text('target', { enum: ['murid', 'orang_tua', 'bk'] }).notNull(),
+  channel: text('channel', { enum: ['wa', 'telepon', 'tatap_muka', 'lainnya'] }).notNull().default('wa'),
+  summary: text('summary').notNull(),
+  agreement: text('agreement'),
+  followUpDate: text('follow_up_date'), // YYYY-MM-DD
+  triggerStage: integer('trigger_stage'), // 0 pantau tren, 1, 2, 3
+  triggerLastAlfaDate: text('trigger_last_alfa_date'),
+  recordedBy: integer('recorded_by').notNull().references(() => users.id),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
+});

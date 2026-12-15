@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { serveStatic } from 'hono/bun';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { db } from './server/db';
-import { announcements, teachingAnnouncements, agenda, quotes, users, attendance, grades, subjects, classOfficers, assignments, assignmentClasses, submissions, schedules, attendanceReminderExceptions, scheduleChangeRequests, teachingJournals, behaviorRecords, achievements, pageSettings, galleryItems, classes, teachingAssignments, userRoles, studentCases, caseUpdates, studentActivitySessions, studentActivityLogs, studentLearningProfiles, studentLearningObservations, studentLearningCheckpoints, studentLearningInterventions, studentLearningInterventionMembers, studentLearningInterventionEvaluations, studentLoginEvents, ruasLinkAttempts } from './server/db/schema';
+import { announcements, teachingAnnouncements, agenda, quotes, users, attendance, grades, subjects, classOfficers, assignments, assignmentClasses, submissions, schedules, attendanceReminderExceptions, scheduleChangeRequests, teachingJournals, behaviorRecords, achievements, pageSettings, galleryItems, classes, teachingAssignments, userRoles, studentCases, caseUpdates, studentActivitySessions, studentActivityLogs, studentLearningProfiles, studentLearningObservations, studentLearningCheckpoints, studentLearningInterventions, studentLearningInterventionMembers, studentLearningInterventionEvaluations, studentLoginEvents, ruasLinkAttempts, studentContactNotes } from './server/db/schema';
 import { eq, and, like, isNull, isNotNull, inArray, lt, lte, gte, ne, desc } from 'drizzle-orm';
 import { deleteObject, getStorageErrorCode, isRustFsReference, MAX_ASSIGNMENT_FILE_SIZE, MAX_SUBMISSION_FILE_SIZE, readObject, storageErrorResponse, uploadPdf } from './server/storage';
 
@@ -367,6 +367,134 @@ function resolveStudentStatusFields(body: any): { status: 'Aktif' | 'Nonaktif'; 
   const effective = typeof effectiveRaw === 'string' && effectiveRaw.trim() ? effectiveRaw.trim() : null;
   if (effective !== null && !isValidDateString(effective)) return { error: 'Tanggal efektif status harus tanggal yang valid (YYYY-MM-DD).' };
   return { status, statusReason: reason as 'mengundurkan_diri' | 'pindah' | 'lulus' | 'lainnya' | null, statusEffectiveDate: effective };
+}
+
+
+// --- W4: Hari Ini wali + antrean hubungi (tangga SOP) ---------------------
+// Queue definitions (also shown in the UI so the teacher knows why a
+// student is queued):
+// - Recorded day = a date with at least one daily (harian) attendance row
+//   in the class. Windows count recorded days, not calendar days, so
+//   weekends/holidays/unrecorded days never inflate or deflate a signal.
+// - Stage 1: Alfa today and it is the first Alfa in the last 30 recorded
+//   days -> contact the student today.
+// - Stage 2: 2 Alfa within the last 14 recorded days -> contact parents.
+// - Stage 3: 3+ Alfa within the last 14 recorded days, or a current run
+//   of 3+ consecutive recorded days Alfa -> involve BK/kesiswaan.
+// - Watch (stage 0): Alfa this calendar month already exceeds last month
+//   (minimum 2) and the latest Alfa is within the last 14 recorded days.
+// Worship attendance (dhuha/dzuhur/jumat) never triggers the queue, and
+// students no longer class members today (W1) never enter it.
+// Quieting rule: a contact note dated on/after the latest Alfa quiets the
+// same signal until a new Alfa appears or its follow-up date arrives;
+// quieted students stay visible in a separate "sudah dihubungi" list.
+const CONTACT_TARGETS = new Set(['murid', 'orang_tua', 'bk']);
+const CONTACT_CHANNELS = new Set(['wa', 'telepon', 'tatap_muka', 'lainnya']);
+
+function normalizePhone(value: unknown): string | null | 'invalid' {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'string') return 'invalid';
+  let digits = value.replace(/[^\d]/g, '');
+  if (!digits) return value.trim() ? 'invalid' : null;
+  if (digits.startsWith('62')) digits = digits;
+  else if (digits.startsWith('0')) digits = `62${digits.slice(1)}`;
+  else if (digits.startsWith('8')) digits = `62${digits}`;
+  if (!/^62\d{8,13}$/.test(digits)) return 'invalid';
+  return digits;
+}
+
+type QueueStudent = StudentStatusFields & { id: number; name: string; classId: number | null; studentPhone?: string | null; parentPhone?: string | null };
+type QueueAttendanceRow = { userId: number; date: string; type: string; status: string };
+type QueueContactRow = { id: number; studentId: number; contactDate: string; target: string; channel: string; summary: string; agreement: string | null; followUpDate: string | null; triggerStage: number | null; triggerLastAlfaDate: string | null; createdAt: Date };
+
+function buildAlphaQueue(students: QueueStudent[], rows: QueueAttendanceRow[], contacts: QueueContactRow[], today: string) {
+  const dailyRows = rows.filter((row) => row.type === 'harian' && row.date <= today);
+  const studentById = new Map(students.map((student) => [student.id, student]));
+  const recordedDays = [...new Set(dailyRows
+    .filter((row) => { const student = studentById.get(row.userId); return student && studentActiveOn(student, row.date); })
+    .map((row) => row.date))].sort();
+  const last14 = new Set(recordedDays.slice(-14));
+  const last30 = new Set(recordedDays.slice(-30));
+  const thisMonth = today.slice(0, 7);
+  const prevMonthDate = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 2, 1));
+  const prevMonth = prevMonthDate.toISOString().slice(0, 7);
+  const queue: any[] = [];
+  const contacted: any[] = [];
+  for (const student of students) {
+    if (!studentActiveOn(student, today)) continue;
+    const own = dailyRows.filter((row) => row.userId === student.id && studentActiveOn(student, row.date));
+    const alfaDates = own.filter((row) => row.status === 'Alfa').map((row) => row.date).sort();
+    if (!alfaDates.length) continue;
+    const latestAlfa = alfaDates[alfaDates.length - 1];
+    const count14 = alfaDates.filter((date) => last14.has(date)).length;
+    const count30 = alfaDates.filter((date) => last30.has(date)).length;
+    const alfaSet = new Set(alfaDates);
+    let streak = 0;
+    for (let i = recordedDays.length - 1; i >= 0; i--) {
+      const day = recordedDays[i];
+      if (!studentActiveOn(student, day)) continue;
+      if (alfaSet.has(day)) streak++;
+      else break;
+    }
+    const alfaThisMonth = alfaDates.filter((date) => date.startsWith(thisMonth)).length;
+    const alfaPrevMonth = alfaDates.filter((date) => date.startsWith(prevMonth)).length;
+    const trend = alfaThisMonth >= 2 && alfaThisMonth > alfaPrevMonth && last14.has(latestAlfa);
+    let stage: number | null = null;
+    let reason = '';
+    if (count14 >= 3 || streak >= 3) {
+      stage = 3;
+      reason = streak >= 3
+        ? `Alfa ${streak} hari tercatat berurutan (terakhir ${latestAlfa}); ${count14} alfa dalam 14 hari tercatat terakhir. Libatkan BK/kesiswaan.`
+        : `${count14} alfa dalam 14 hari tercatat terakhir (terakhir ${latestAlfa}). Libatkan BK/kesiswaan.`;
+    } else if (count14 === 2) {
+      stage = 2;
+      reason = `2 alfa dalam 14 hari tercatat terakhir (${alfaDates.filter((date) => last14.has(date)).join(', ')}). Hubungi orang tua.`;
+    } else if (latestAlfa === today && count30 === 1) {
+      stage = 1;
+      reason = `Alfa pertama dalam 30 hari tercatat terakhir, hari ini (${today}). Hubungi murid hari ini juga.`;
+    } else if (trend) {
+      stage = 0;
+      reason = `Tren naik: ${alfaThisMonth} alfa bulan ini, melebihi bulan lalu (${alfaPrevMonth}); alfa terakhir ${latestAlfa}. Pantau dan hubungi bila berlanjut.`;
+    }
+    if (stage === null) continue;
+    if (trend && stage > 0) reason += ` Tren naik: ${alfaThisMonth} alfa bulan ini vs ${alfaPrevMonth} bulan lalu.`;
+    const ownContacts = contacts.filter((note) => note.studentId === student.id)
+      .sort((a, b) => b.contactDate.localeCompare(a.contactDate) || b.id - a.id);
+    const lastContact = ownContacts[0] || null;
+    const item = {
+      studentId: student.id.toString(), studentName: student.name, classId: student.classId?.toString() ?? null,
+      stage, stageLabel: stage === 3 ? 'Tahap 3 · BK/kesiswaan' : stage === 2 ? 'Tahap 2 · Orang tua' : stage === 1 ? 'Tahap 1 · Murid' : 'Pantau · Tren naik',
+      reason, latestAlfaDate: latestAlfa, alfaLast14: count14, alfaLast30: count30, currentStreak: streak,
+      alfaThisMonth, alfaPrevMonth, trend,
+      studentPhone: student.studentPhone ?? null, parentPhone: student.parentPhone ?? null,
+      lastContact: lastContact ? {
+        id: lastContact.id.toString(), contactDate: lastContact.contactDate, target: lastContact.target,
+        channel: lastContact.channel, summary: lastContact.summary, agreement: lastContact.agreement,
+        followUpDate: lastContact.followUpDate,
+      } : null,
+    };
+    const quieted = lastContact && lastContact.contactDate >= latestAlfa
+      && (!lastContact.followUpDate || lastContact.followUpDate > today);
+    if (quieted) contacted.push(item);
+    else {
+      if (lastContact && lastContact.contactDate >= latestAlfa && lastContact.followUpDate && lastContact.followUpDate <= today) {
+        item.reason += ` Tenggat tindak lanjut kontak terakhir (${lastContact.followUpDate}) sudah tiba.`;
+      }
+      queue.push(item);
+    }
+  }
+  const sortQueue = (a: any, b: any) => b.stage - a.stage || b.latestAlfaDate.localeCompare(a.latestAlfaDate) || a.studentName.localeCompare(b.studentName, 'id');
+  return { queue: queue.sort(sortQueue), contacted: contacted.sort(sortQueue), recordedDays };
+}
+
+function serializeContactNote(note: typeof studentContactNotes.$inferSelect) {
+  return {
+    id: note.id.toString(), studentId: note.studentId.toString(), classId: note.classId.toString(),
+    contactDate: note.contactDate, target: note.target, channel: note.channel, summary: note.summary,
+    agreement: note.agreement, followUpDate: note.followUpDate, triggerStage: note.triggerStage,
+    triggerLastAlfaDate: note.triggerLastAlfaDate, recordedBy: note.recordedBy.toString(),
+    createdAt: note.createdAt instanceof Date ? note.createdAt.toISOString() : note.createdAt,
+  };
 }
 
 function studentFallbackWindowOpen(): boolean {
@@ -1657,6 +1785,10 @@ app.get('/api/class-data', async (c) => {
       status: s.status as 'Aktif' | 'Nonaktif',
       statusReason: s.statusReason ?? null,
       statusEffectiveDate: s.statusEffectiveDate ?? null,
+      // W4: WA numbers are contact data for the homeroom queue; only class
+      // managers receive them, never anonymous or ordinary teacher views.
+      studentPhone: authenticatedUser && canManageClass(authenticatedUser) ? s.studentPhone ?? null : null,
+      parentPhone: authenticatedUser && canManageClass(authenticatedUser) ? s.parentPhone ?? null : null,
       classId: s.classId?.toString() || null,
       className: currentClass.name,
       academicYear: currentClass.academicYear,
@@ -2173,6 +2305,9 @@ app.post('/api/students', async (c) => {
     if ('error' in ruasUsername) return c.json({ error: ruasUsername.error }, 409);
     const statusFields = resolveStudentStatusFields(body);
     if ('error' in statusFields) return c.json({ error: statusFields.error }, 400);
+    const studentPhone = normalizePhone(body.studentPhone);
+    const parentPhone = normalizePhone(body.parentPhone);
+    if (studentPhone === 'invalid' || parentPhone === 'invalid') return c.json({ error: 'Nomor WhatsApp tidak valid.' }, 400);
     await db.insert(users).values({
       name: body.name,
       role: 'student',
@@ -2182,6 +2317,8 @@ app.post('/api/students', async (c) => {
       status: statusFields.status,
       statusReason: statusFields.statusReason,
       statusEffectiveDate: statusFields.statusEffectiveDate,
+      studentPhone,
+      parentPhone,
       classId,
       ruasUsername: ruasUsername.value,
     });
@@ -2309,6 +2446,9 @@ app.put('/api/students/:id', async (c) => {
     // left exactly as recorded either way.
     const statusFields = resolveStudentStatusFields(body);
     if ('error' in statusFields) return c.json({ error: statusFields.error }, 400);
+    const studentPhone = normalizePhone(body.studentPhone);
+    const parentPhone = normalizePhone(body.parentPhone);
+    if (studentPhone === 'invalid' || parentPhone === 'invalid') return c.json({ error: 'Nomor WhatsApp tidak valid.' }, 400);
     await db.update(users).set({
       name: body.name,
       identifier: body.nisn,
@@ -2316,6 +2456,8 @@ app.put('/api/students/:id', async (c) => {
       status: statusFields.status,
       statusReason: statusFields.statusReason,
       statusEffectiveDate: statusFields.statusEffectiveDate,
+      studentPhone,
+      parentPhone,
       classId,
       ruasUsername: ruasUsername.value,
     }).where(eq(users.id, id));
@@ -3429,35 +3571,189 @@ app.get('/api/student-case-warnings', async (c) => {
     const classId = requestedClassId ? Number(requestedClassId) : null;
     const accessibleIds = await accessibleClassIds(user);
     if (classId !== null && (!Number.isInteger(classId) || !(await mayAccessClass(user, classId)))) return c.json({ error: 'Anda tidak memiliki akses ke kelas ini.' }, 403);
-    const students = await db.select({ id: users.id, name: users.name, classId: users.classId }).from(users).where(and(eq(users.role, 'student'), eq(users.status, 'Aktif')));
+    const today = jakartaDateString();
+    const students = await db.select().from(users).where(eq(users.role, 'student'));
     const scopedStudents = students.filter((student) => (classId === null || student.classId === classId) && student.classId !== null && (accessibleIds === null || accessibleIds.includes(student.classId)));
     const studentIds = scopedStudents.map((student) => student.id);
     if (!studentIds.length) return c.json([]);
-    const month = new Date().toISOString().slice(0, 7);
-    const [attendanceRows, gradeRows, behaviorRows, assignmentRows, submissionRows] = await Promise.all([
-      db.select().from(attendance).where(and(like(attendance.date, `${month}-%`), inArray(attendance.userId, studentIds))),
+    const month = today.slice(0, 7);
+    const [attendanceRows, gradeRows, behaviorRows, contactRows] = await Promise.all([
+      db.select().from(attendance).where(and(eq(attendance.type, 'harian'), inArray(attendance.userId, studentIds))),
       db.select().from(grades).where(inArray(grades.userId, studentIds)),
       db.select().from(behaviorRecords).where(and(like(behaviorRecords.date, `${month}-%`), inArray(behaviorRecords.studentId, studentIds))),
-      db.select({ id: assignments.id, dueDate: assignments.dueDate }).from(assignments),
-      db.select({ assignmentId: submissions.assignmentId, userId: submissions.userId }).from(submissions).where(inArray(submissions.userId, studentIds)),
+      db.select().from(studentContactNotes).where(inArray(studentContactNotes.studentId, studentIds)),
     ]);
-    const overdueAssignments = assignmentRows.filter((assignment) => assignment.dueDate && assignment.dueDate.getTime() < Date.now());
     const warnings: Array<{ id: string; studentId: string; studentName: string; classId: string; kind: string; priority: string; reason: string; value: number }> = [];
+    // W4: Alfa warnings follow the SOP ladder (same queue as Hari Ini
+    // wali), replacing the old ">=3 Alfa this month" threshold. The dead
+    // assignment bank is no longer read for warnings (its retirement is
+    // X1); grade/behaviour warnings keep their existing thresholds.
+    const byClass = new Map<number, typeof scopedStudents>();
     for (const student of scopedStudents) {
-      const studentAttendance = attendanceRows.filter((record) => record.userId === student.id && record.type === 'harian');
-      const alfaCount = studentAttendance.filter((record) => record.status === 'Alfa').length;
-      const attendanceRate = studentAttendance.length ? Math.round((studentAttendance.filter((record) => record.status === 'Hadir').length / studentAttendance.length) * 100) : 100;
+      const list = byClass.get(student.classId!) || [];
+      list.push(student);
+      byClass.set(student.classId!, list);
+    }
+    for (const [queueClassId, classStudents] of byClass) {
+      const ids = new Set(classStudents.map((student) => student.id));
+      const { queue } = buildAlphaQueue(
+        classStudents,
+        attendanceRows.filter((row) => ids.has(row.userId)),
+        contactRows.filter((note) => ids.has(note.studentId)),
+        today,
+      );
+      for (const item of queue) {
+        warnings.push({
+          id: `alfa-sop-${item.studentId}`, studentId: item.studentId, studentName: item.studentName,
+          classId: String(queueClassId), kind: 'presensi',
+          priority: item.stage >= 2 ? 'tinggi' : 'sedang',
+          reason: `${item.stageLabel}: ${item.reason}`, value: item.alfaLast14,
+        });
+      }
+    }
+    for (const student of scopedStudents) {
+      if (!studentActiveOn(student, today)) continue;
       const studentGrades = gradeRows.filter((grade) => grade.userId === student.id);
       const averageGrade = studentGrades.length ? Math.round(studentGrades.reduce((total, grade) => total + grade.score, 0) / studentGrades.length) : 100;
       const negativeBehavior = behaviorRows.filter((record) => record.studentId === student.id && record.type === 'negatif').length;
-      const pendingAssignments = overdueAssignments.filter((assignment) => !submissionRows.some((submission) => submission.userId === student.id && submission.assignmentId === assignment.id)).length;
-      if (studentAttendance.length >= 5 && attendanceRate < 75) warnings.push({ id: `attendance-rate-${student.id}`, studentId: student.id.toString(), studentName: student.name, classId: student.classId!.toString(), kind: 'presensi', priority: 'tinggi', reason: `Tingkat hadir ${attendanceRate}% dari ${studentAttendance.length} catatan harian.`, value: attendanceRate });
-      if (alfaCount >= 3) warnings.push({ id: `alfa-${student.id}`, studentId: student.id.toString(), studentName: student.name, classId: student.classId!.toString(), kind: 'presensi', priority: 'tinggi', reason: `${alfaCount} kali Alfa pada bulan berjalan.`, value: alfaCount });
       if (studentGrades.length >= 2 && averageGrade < 75) warnings.push({ id: `grade-${student.id}`, studentId: student.id.toString(), studentName: student.name, classId: student.classId!.toString(), kind: 'akademik', priority: 'sedang', reason: `Nilai rata-rata ${averageGrade} dari ${studentGrades.length} penilaian.`, value: averageGrade });
       if (negativeBehavior >= 3) warnings.push({ id: `behavior-${student.id}`, studentId: student.id.toString(), studentName: student.name, classId: student.classId!.toString(), kind: 'sikap', priority: 'sedang', reason: `${negativeBehavior} catatan perilaku negatif bulan berjalan.`, value: negativeBehavior });
-      if (pendingAssignments >= 2) warnings.push({ id: `assignment-${student.id}`, studentId: student.id.toString(), studentName: student.name, classId: student.classId!.toString(), kind: 'akademik', priority: 'sedang', reason: `${pendingAssignments} tugas melewati tenggat dan belum dikumpulkan.`, value: pendingAssignments });
     }
     return c.json(warnings);
+  } catch (err: any) { return c.json({ error: err.message }, 500); }
+});
+
+// --- W4: Hari Ini wali + antrean hubungi -----------------------------------
+// One screen answering: who is absent today, who needs contacting (SOP
+// ladder), and which follow-ups fall due. Read-only; contact notes are
+// written through the endpoint below. Case summaries are never included
+// here — only title/student/due date, honouring existing visibility.
+app.get('/api/homeroom/today', async (c) => {
+  try {
+    const user = getAuthenticatedUser(c);
+    if (!user || !canManageStudentCases(user)) return c.json({ error: 'Anda tidak memiliki akses ke Hari Ini wali kelas.' }, 403);
+    const classId = Number(c.req.query('classId'));
+    if (!Number.isInteger(classId) || classId <= 0) return c.json({ error: 'classId wajib diisi.' }, 400);
+    if (!(await mayAccessClass(user, classId))) return c.json({ error: 'Anda tidak memiliki akses ke kelas ini.' }, 403);
+    const dateParam = c.req.query('date');
+    const today = dateParam && isValidDateString(dateParam) ? dateParam : jakartaDateString();
+    const classRow = (await db.select().from(classes).where(eq(classes.id, classId)).limit(1))[0];
+    if (!classRow) return c.json({ error: 'Kelas tidak ditemukan.' }, 404);
+    const students = await db.select().from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
+    const studentIds = students.map((student) => student.id);
+    const [attendanceRows, contactRows, caseRows, scheduleRows, agendaRows] = await Promise.all([
+      studentIds.length ? db.select().from(attendance).where(and(eq(attendance.type, 'harian'), inArray(attendance.userId, studentIds))) : Promise.resolve([]),
+      studentIds.length ? db.select().from(studentContactNotes).where(inArray(studentContactNotes.studentId, studentIds)) : Promise.resolve([]),
+      db.select().from(studentCases).where(eq(studentCases.classId, classId)),
+      db.select().from(schedules).where(eq(schedules.classId, classId)),
+      db.select().from(agenda),
+    ]);
+    const activeToday = students.filter((student) => studentActiveOn(student, today));
+    const todayRows = new Map(attendanceRows.filter((row) => row.date === today).map((row) => [row.userId, row.status]));
+    const byStatus = (status: string) => activeToday.filter((student) => todayRows.get(student.id) === status)
+      .map((student) => ({ id: student.id.toString(), name: student.name }));
+    const belumDitandai = activeToday.filter((student) => !todayRows.has(student.id))
+      .map((student) => ({ id: student.id.toString(), name: student.name }));
+    const recordedToday = activeToday.length - belumDitandai.length;
+    const { queue, contacted } = buildAlphaQueue(students, attendanceRows, contactRows, today);
+    const studentName = (id: number) => students.find((student) => student.id === id)?.name || 'Siswa tidak ditemukan';
+    const dueCases = caseRows
+      .filter((item) => item.status !== 'selesai' && item.dueDate && item.dueDate <= today
+        && (item.visibility !== 'sensitif' || canViewSensitiveCase(user, item)))
+      .sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''))
+      .map((item) => ({
+        id: item.id.toString(), studentId: item.studentId.toString(), studentName: studentName(item.studentId),
+        title: item.title, priority: item.priority, status: item.status, dueDate: item.dueDate,
+        overdue: (item.dueDate || '') < today,
+      }));
+    const latestContactByStudent = new Map<number, typeof contactRows[number]>();
+    for (const note of [...contactRows].sort((a, b) => a.contactDate.localeCompare(b.contactDate) || a.id - b.id)) {
+      latestContactByStudent.set(note.studentId, note);
+    }
+    const dueContactFollowUps = [...latestContactByStudent.values()]
+      .filter((note) => note.followUpDate && note.followUpDate <= today)
+      .sort((a, b) => (a.followUpDate || '').localeCompare(b.followUpDate || ''))
+      .map((note) => ({
+        id: note.id.toString(), studentId: note.studentId.toString(), studentName: studentName(note.studentId),
+        contactDate: note.contactDate, target: note.target, agreement: note.agreement,
+        followUpDate: note.followUpDate, overdue: (note.followUpDate || '') < today,
+      }));
+    const dayName = DAY_NAMES[new Date(`${today}T12:00:00Z`).getUTCDay()];
+    const monthShort = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'][Number(today.slice(5, 7)) - 1];
+    const agendaToday = agendaRows.filter((item) => {
+      const raw = item.date.trim();
+      if (raw === today) return true;
+      const match = raw.match(/^(\d{1,2})\s+([A-Za-z]{3,})/);
+      return !!match && Number(match[1]) === Number(today.slice(8, 10)) && match[2].slice(0, 3).toLowerCase() === monthShort.toLowerCase();
+    }).map((item) => ({ id: item.id.toString(), date: item.date, title: item.title, type: item.type }));
+    return c.json({
+      date: today, dayName,
+      class: { id: classRow.id.toString(), name: classRow.name, academicYear: classRow.academicYear },
+      attendanceToday: {
+        state: recordedToday === 0 ? 'belum_dicatat' : belumDitandai.length ? 'sebagian' : 'lengkap',
+        totalActive: activeToday.length, recorded: recordedToday,
+        hadir: byStatus('Hadir').length, alfa: byStatus('Alfa'), sakit: byStatus('Sakit'), izin: byStatus('Izin'),
+        belumDitandai,
+      },
+      queue, contacted,
+      queueDefinitions: [
+        'Tahap 1: alfa hari ini dan alfa pertama dalam 30 hari tercatat terakhir — hubungi murid hari ini juga.',
+        'Tahap 2: 2 alfa dalam 14 hari tercatat terakhir — hubungi orang tua.',
+        'Tahap 3: 3 alfa atau lebih dalam 14 hari tercatat terakhir, atau alfa 3 hari tercatat berurutan — libatkan BK/kesiswaan.',
+        'Pantau: alfa bulan ini sudah melebihi bulan lalu (minimal 2). Hari tercatat = hari yang presensi hariannya sudah diisi; presensi ibadah tidak memicu antrean.',
+        'Sesudah kontak dicatat, pemicu yang sama reda sampai ada alfa baru atau tenggat tindak lanjutnya tiba.',
+      ],
+      dueCases, dueContactFollowUps,
+      schedulesToday: scheduleRows.filter((item) => item.day === dayName)
+        .sort((a, b) => a.timeStart.localeCompare(b.timeStart))
+        .map((item) => ({ id: item.id.toString(), subject: item.subject, timeStart: item.timeStart, timeEnd: item.timeEnd, teacherName: item.teacherName || '' })),
+      agendaToday,
+    });
+  } catch (err: any) { return c.json({ error: err.message }, 500); }
+});
+
+app.get('/api/students/:id/contact-notes', async (c) => {
+  try {
+    const user = getAuthenticatedUser(c);
+    const id = Number(c.req.param('id'));
+    if (!user || !canManageStudentCases(user) || !Number.isInteger(id)) return c.json({ error: 'Anda tidak memiliki akses ke catatan kontak siswa ini.' }, 403);
+    const student = (await db.select().from(users).where(and(eq(users.id, id), eq(users.role, 'student'))).limit(1))[0];
+    if (!student || !student.classId || !(await mayAccessClass(user, student.classId))) return c.json({ error: 'Siswa tidak ditemukan.' }, 404);
+    const notes = await db.select().from(studentContactNotes).where(eq(studentContactNotes.studentId, id));
+    return c.json(notes.sort((a, b) => b.contactDate.localeCompare(a.contactDate) || b.id - a.id).map(serializeContactNote));
+  } catch (err: any) { return c.json({ error: err.message }, 500); }
+});
+
+app.post('/api/students/:id/contact-notes', async (c) => {
+  try {
+    const user = getAuthenticatedUser(c);
+    const id = Number(c.req.param('id'));
+    if (!user || !canManageStudentCases(user) || !Number.isInteger(id)) return c.json({ error: 'Anda tidak memiliki akses mencatat kontak siswa ini.' }, 403);
+    const student = (await db.select().from(users).where(and(eq(users.id, id), eq(users.role, 'student'))).limit(1))[0];
+    if (!student || !student.classId || !(await mayAccessClass(user, student.classId))) return c.json({ error: 'Siswa tidak ditemukan.' }, 404);
+    const body = await c.req.json().catch(() => ({}));
+    const contactDate = typeof body.contactDate === 'string' && body.contactDate ? body.contactDate : jakartaDateString();
+    const target = typeof body.target === 'string' ? body.target : '';
+    const channel = typeof body.channel === 'string' && body.channel ? body.channel : 'wa';
+    const summary = typeof body.summary === 'string' ? body.summary.trim() : '';
+    const agreement = typeof body.agreement === 'string' && body.agreement.trim() ? body.agreement.trim() : null;
+    const followUpDate = typeof body.followUpDate === 'string' && body.followUpDate ? body.followUpDate : null;
+    const triggerStage = body.triggerStage === null || body.triggerStage === undefined ? null : Number(body.triggerStage);
+    const triggerLastAlfaDate = typeof body.triggerLastAlfaDate === 'string' && body.triggerLastAlfaDate ? body.triggerLastAlfaDate : null;
+    if (!isValidDateString(contactDate) || !CONTACT_TARGETS.has(target) || !CONTACT_CHANNELS.has(channel)
+      || !summary || summary.length > 2000 || (agreement !== null && agreement.length > 1000)
+      || (followUpDate !== null && !isValidDateString(followUpDate))
+      || (triggerStage !== null && ![0, 1, 2, 3].includes(triggerStage))
+      || (triggerLastAlfaDate !== null && !isValidDateString(triggerLastAlfaDate))) {
+      return c.json({ error: 'Data catatan kontak belum lengkap atau tidak valid.' }, 400);
+    }
+    const inserted = await db.insert(studentContactNotes).values({
+      studentId: id, classId: student.classId, contactDate,
+      target: target as 'murid' | 'orang_tua' | 'bk',
+      channel: channel as 'wa' | 'telepon' | 'tatap_muka' | 'lainnya',
+      summary, agreement, followUpDate, triggerStage, triggerLastAlfaDate, recordedBy: user.id,
+    }).returning();
+    return c.json(serializeContactNote(inserted[0]), 201);
   } catch (err: any) { return c.json({ error: err.message }, 500); }
 });
 

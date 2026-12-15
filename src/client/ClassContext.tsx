@@ -36,6 +36,10 @@ export interface Student {
   // longer a class member (YYYY-MM-DD). Null for Aktif students.
   statusReason?: 'mengundurkan_diri' | 'pindah' | 'lulus' | 'lainnya' | null;
   statusEffectiveDate?: string | null;
+  // W4: optional WA numbers for the homeroom contact queue. Only sent to
+  // class managers; null = not recorded, no WA link is shown.
+  studentPhone?: string | null;
+  parentPhone?: string | null;
   classId?: string;
   className?: string;
   academicYear?: string;
@@ -445,7 +449,7 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
       const response = await fetch('/api/students', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: student.name, nisn: student.nisn, ruasUsername: student.ruasUsername || '', gender: student.gender, status: student.status, statusReason: student.statusReason || null, statusEffectiveDate: student.statusEffectiveDate || null, classId: student.classId || classId })
+        body: JSON.stringify({ name: student.name, nisn: student.nisn, ruasUsername: student.ruasUsername || '', gender: student.gender, status: student.status, statusReason: student.statusReason || null, statusEffectiveDate: student.statusEffectiveDate || null, studentPhone: student.studentPhone || null, parentPhone: student.parentPhone || null, classId: student.classId || classId })
       });
       if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Gagal menambahkan siswa');
       await fetchClassData();
@@ -483,7 +487,7 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
       const response = await fetch(`/api/students/${student.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: student.name, nisn: student.nisn, ruasUsername: student.ruasUsername || '', gender: student.gender, status: student.status, statusReason: student.statusReason || null, statusEffectiveDate: student.statusEffectiveDate || null, classId: student.classId || classId })
+        body: JSON.stringify({ name: student.name, nisn: student.nisn, ruasUsername: student.ruasUsername || '', gender: student.gender, status: student.status, statusReason: student.statusReason || null, statusEffectiveDate: student.statusEffectiveDate || null, studentPhone: student.studentPhone || null, parentPhone: student.parentPhone || null, classId: student.classId || classId })
       });
       if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Gagal memperbarui siswa');
       await fetchClassData();

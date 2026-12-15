@@ -75,7 +75,7 @@ export const HOMEROOM_STEPS: WizardStep[] = [
     label: 'Ringkasan Kelas',
     description: 'Kondisi kelas dan pekerjaan berikutnya',
     subs: [
-      { id: 'beranda', label: 'Beranda', target: { tab: 'workspace', workspaceView: 'overview' }, gate: 'always' },
+      { id: 'beranda', label: 'Hari Ini', target: { tab: 'workspace', workspaceView: 'overview' }, gate: 'always' },
       { id: 'ringkasan', label: 'Ringkasan Kelas', target: { tab: 'dashboard' }, gate: 'always' },
       { id: 'pengingat', label: 'Pengingat', target: { tab: 'workspace', workspaceView: 'reminders' }, gate: 'always' },
     ],

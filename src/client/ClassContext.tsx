@@ -82,8 +82,8 @@ export interface BehaviorRecord {
 
 export interface Achievement {
   id: string;
-  // Null for anonymous visitors (P2): the public payload does not say
-  // which student an appreciation belongs to.
+  // Null in the public view and for a student session (P2): neither
+  // payload says which student an appreciation belongs to.
   studentId: string | null;
   title: string;
   level: string;
@@ -102,6 +102,10 @@ export interface ClassOfficer {
 
 export interface GalleryItem { id: string; title: string; imageUrl: string; description: string; classId?: string | null; }
 export interface ClassRoom { id: string; name: string; academicYear: string; status: 'Aktif' | 'Nonaktif'; }
+// The server enforces these views on /api/class-data. "publik" ignores
+// any session, so the landing page is identical signed in or out;
+// "internal" is the signed-in dashboard view, still role-filtered there.
+export type ClassDataView = 'publik' | 'internal';
 export interface OfficerDuty { key: 'ketua' | 'wakil' | 'sekretaris' | 'bendahara'; label: string; description: string; }
 
 export interface ClassData {
@@ -127,7 +131,7 @@ export interface ClassData {
   loadError: boolean;
   selectedClass: string | null;
   selectedYear: string | null;
-  selectClass: (classId: string) => Promise<void>;
+  selectClass: (classId: string, view?: ClassDataView) => Promise<void>;
   setSelectedClass: (cls: string | null) => void;
   setSelectedYear: (yr: string | null) => void;
   updateQuote: (text: string, author: string) => void;
@@ -214,6 +218,7 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const classIdRef = useRef<string | null>(null);
+  const viewRef = useRef<ClassDataView>('publik');
   const requestIdRef = useRef(0);
   const [selectedClass, setSelectedClass] = useState<string | null>(null);
   const [selectedYear, setSelectedYear] = useState<string | null>(null);
@@ -226,10 +231,20 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
     setSelectedYear(yr);
   };
 
-  const fetchClassData = useCallback(async (requestedClassId?: string | null) => {
+  const fetchClassData = useCallback(async (requestedClassId?: string | null, requestedView?: ClassDataView) => {
     const requestId = ++requestIdRef.current;
     const classIdForRequest = requestedClassId === undefined ? classIdRef.current : requestedClassId || null;
-    const query = classIdForRequest ? `?classId=${encodeURIComponent(classIdForRequest)}` : '';
+    const viewForRequest = requestedView ?? viewRef.current;
+    if (viewForRequest !== viewRef.current) {
+      viewRef.current = viewForRequest;
+      // Never let the previous view flash on the next surface while the
+      // server-filtered response is on its way — in particular, internal
+      // legacy/student rows must not appear on the landing page.
+      setData(emptyData);
+    }
+    const params = new URLSearchParams({ view: viewForRequest });
+    if (classIdForRequest) params.set('classId', classIdForRequest);
+    const query = `?${params.toString()}`;
     setIsLoading(true);
     setLoadError(false);
     try {
@@ -275,8 +290,8 @@ export const ClassProvider = ({ children }: { children: ReactNode }) => {
     fetchClassData(requestedClassId);
   }, [fetchClassData]);
 
-  const selectClass = useCallback(async (nextClassId: string) => {
-    await fetchClassData(nextClassId);
+  const selectClass = useCallback(async (nextClassId: string, view?: ClassDataView) => {
+    await fetchClassData(nextClassId, view);
   }, [fetchClassData]);
 
   const updateQuote = async (text: string, author: string) => {

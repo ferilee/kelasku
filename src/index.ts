@@ -1689,7 +1689,31 @@ app.delete('/api/teaching-journals/:id', async (c) => {
 app.get('/api/class-data', async (c) => {
   try {
     const requestedClassId = Number(c.req.query('classId'));
-    const authenticatedUser = getAuthenticatedUser(c);
+    // One endpoint, two explicit server-enforced views. "publik" is the
+    // landing page and deliberately ignores any session cookie, so an
+    // anonymous visitor and a signed-in manager, teacher, or student get
+    // exactly the same public payload for the same class: no legacy
+    // unassigned/seed content, no teaching announcements, and no internal
+    // student, behaviour, or contact fields. "internal" is only for the
+    // signed-in dashboards; the session and role then decide which classes
+    // and internal fields are available, and only class managers also see
+    // legacy public-content rows so they can assign or clean them there.
+    // The safe public view is the default when no view is named.
+    const requestedView = c.req.query('view') ?? 'publik';
+    if (requestedView !== 'publik' && requestedView !== 'internal') {
+      return c.json({ error: 'Tampilan data kelas tidak valid.' }, 400);
+    }
+    const sessionUser = getAuthenticatedUser(c);
+    if (requestedView === 'internal' && !sessionUser) {
+      return c.json({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+    }
+    const authenticatedUser = requestedView === 'internal' ? sessionUser : null;
+    // A student dashboard has its own profile/attendance endpoints for the
+    // student's own records. It only needs class schedules, public class
+    // content, and teaching announcements from here, never the class
+    // roster (identifiers/status), everybody's behaviour records, or the
+    // student id behind a public appreciation.
+    const canSeeInternalStudentData = !!(authenticatedUser && authenticatedUser.role !== 'student');
     const permittedClassIds = authenticatedUser ? await accessibleClassIds(authenticatedUser) : null;
     const allClasses = (await db.select().from(classes).orderBy(classes.academicYear, classes.name))
       .filter((item) => permittedClassIds === null || permittedClassIds.includes(item.id));
@@ -1799,9 +1823,11 @@ app.get('/api/class-data', async (c) => {
     const activeStudentCount = allStudents.filter((student) => student.status === 'Aktif').length;
 
     // P1: public content is scoped to this class (+ school-wide
-    // announcements) and its validity window. Managers additionally see
-    // unassigned legacy rows of this management view so they can assign
-    // or clean them; anonymous/student/teacher views never do.
+    // announcements) and its validity window. Only a manager in the
+    // explicit internal view additionally sees unassigned legacy rows so
+    // they can assign or clean them in the dashboard; the public view
+    // (whatever session sent it) and student/teacher/counselor internal
+    // views never do.
     const today = jakartaTodayString();
     const isManager = !!(authenticatedUser && canManageClass(authenticatedUser));
     const visibleAnnouncements = allAnnouncements.filter((item) => isManager
@@ -1864,8 +1890,8 @@ app.get('/api/class-data', async (c) => {
         teacherName: s.teacherName || '',
         color: s.color
       })),
-      students: authenticatedUser ? studentList : [],
-      behaviorRecords: authenticatedUser ? allBehavior.map(b => ({
+      students: canSeeInternalStudentData ? studentList : [],
+      behaviorRecords: canSeeInternalStudentData ? allBehavior.map(b => ({
         id: b.id.toString(),
         studentId: b.studentId.toString(),
         type: b.type,
@@ -1877,9 +1903,9 @@ app.get('/api/class-data', async (c) => {
       })) : [],
       achievements: allAchievements.map(ac => ({
         id: ac.id.toString(),
-        // P2: anonymous visitors get the appreciation itself, not which
-        // student it belongs to.
-        studentId: authenticatedUser ? ac.studentId.toString() : null,
+        // P2: the public view and a student session get the appreciation
+        // itself, not which student it belongs to.
+        studentId: canSeeInternalStudentData ? ac.studentId.toString() : null,
         title: ac.title,
         level: ac.level,
         rank: ac.rank,

@@ -33,8 +33,10 @@ const AppContent = () => {
           // Staff sessions keep the previous behaviour: they only
           // auto-enter from '/login', '/dashboard' or '/admin' (the
           // effect below), never from '/'.
-          if (shouldRestoreStudentPage(result.user.role, initialPathKind)) setRole('student');
-          classData.selectClass('').catch(() => undefined);
+          if (shouldRestoreStudentPage(result.user.role, initialPathKind)) {
+            setRole('student');
+            classData.selectClass('', 'internal').catch(() => undefined);
+          }
         }
       }
       setSessionChecked(true);
@@ -47,17 +49,25 @@ const AppContent = () => {
     if (newRole === 'student') {
       // A student must always use the class assigned to the authenticated account.
       // Do not reuse a teacher/default class from the URL or the previous session.
-      classData.selectClass('').catch(() => undefined);
+      classData.selectClass('', 'internal').catch(() => undefined);
       return;
     }
     const requestedClassId = new URLSearchParams(window.location.search).get('classId');
-    classData.selectClass(requestedClassId || classData.classId || '').catch(() => undefined);
+    classData.selectClass(requestedClassId || classData.classId || '', 'internal').catch(() => undefined);
+  };
+
+  // The landing page always reloads the server's public view, even when
+  // a dashboard session is still signed in; ClassContext clears the
+  // internal payload before that response arrives.
+  const handleGoHome = () => {
+    setRole('landing');
+    classData.selectClass(classData.classId || '', 'publik').catch(() => undefined);
   };
 
   const handleLogout = () => {
     fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
     setUserSession(null);
-    setRole('landing');
+    handleGoHome();
   };
 
   // Explicit behaviour for the address the app was opened on, decided
@@ -85,7 +95,7 @@ const AppContent = () => {
       {role !== 'landing' && role !== 'login_admin' && (
         <div className="fixed bottom-20 md:bottom-4 right-4 z-50 bg-white dark:bg-slate-800 p-2 rounded-full shadow-xl border border-slate-200 dark:border-slate-700 flex gap-2">
           <button 
-            onClick={() => setRole('landing')}
+            onClick={handleGoHome}
             className={`px-4 py-2 rounded-full text-sm font-bold transition-colors hover:bg-slate-100 text-slate-600 dark:text-slate-300`}
           >
             Home
@@ -128,7 +138,7 @@ const AppContent = () => {
       {role === 'login_admin' && (
         <LoginPage 
           onLoginSuccess={handleLoginSuccess}
-          onBack={() => setRole('landing')} 
+          onBack={handleGoHome}
         />
       )}
       {(role === 'admin' || role === 'teacher' || role === 'counselor') && <Dashboard userRole={role} />}

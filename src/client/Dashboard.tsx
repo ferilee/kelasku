@@ -10,6 +10,7 @@ import { DEFAULT_TEACHING_LOCATION, laporanCategoryParam, resolveTeachingLocatio
 import { formatJakartaDateLong, getJakartaDateValue, getJakartaNow, jakartaGreeting } from './scheduleTime';
 import HomeroomToday from './HomeroomToday';
 import StudentDevelopment from './StudentDevelopment';
+import LegacyBankPanel from './LegacyBankPanel';
 
 const BEHAVIOR_DESCRIPTION_EXAMPLES: Record<'positif' | 'negatif', Record<string, string[]>> = {
   positif: {
@@ -44,6 +45,15 @@ type CaseVisibility = 'ringkasan' | 'sensitif';
 type CaseCategory = 'akademik' | 'presensi' | 'sikap' | 'sosial-emosional' | 'kesehatan' | 'keluarga-lingkungan' | 'lainnya';
 const RAPOR_GRADE_TYPE = 'Rapor';
 const RAPOR_GRADE_NAME = 'Nilai Akhir Rapor';
+// X1: nilai ber-semester, label '2026/2027-Ganjil'/'-Genap' mengikuti
+// kalender sekolah (Ganjil sejak Juli, Genap sejak Januari), zona Jakarta.
+const currentSemesterLabel = () => {
+  const today = getJakartaDateValue();
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  return month >= 7 ? `${year}/${year + 1}-Ganjil` : `${year - 1}/${year}-Genap`;
+};
+const semesterLabelText = (semester: string | null | undefined) => semester || 'Belum ber-semester';
 const SIMAK_URL = 'https://simak.smkpasirian-lmj.sch.id';
 
 function escapePrintHtml(value: string | null | undefined) {
@@ -203,7 +213,6 @@ type ActivityStudent = {
   id: string; name: string; identifier: string; status: string; classId: string | null; className: string;
   online: boolean; lastActiveAt: string | null; totalActiveSeconds: number; sessionCount: number; activityCount: number;
   latestActivity: { action: ActivityAction; occurredAt: string; page: string | null; resourceTitle: string | null } | null;
-  assignmentStats: { total: number; pendingCount: number; overdueCount: number; lateCount: number; attention: 'overdue' | 'opened_pending' | 'not_started' | 'none' };
 };
 type ActivityReport = {
   generatedAt: string;
@@ -299,13 +308,6 @@ const EMPTY_TEACHER_WORKSPACE: TeacherWorkspace = { user: { id: '', name: '', ro
 const activityLabels: Record<ActivityAction, string> = {
   login: 'Masuk', logout: 'Keluar', page_view: 'Membuka halaman', material_opened: 'Membuka materi', material_downloaded: 'Mengunduh materi', assignment_opened: 'Membuka tugas', assignment_submitted: 'Mengumpulkan tugas',
 };
-
-const activityAttentionLabels = {
-  overdue: 'Lewat tenggat',
-  opened_pending: 'Sudah membuka, belum mengumpulkan',
-  not_started: 'Belum mulai tugas',
-  none: 'Tidak ada tindak lanjut',
-} as const;
 
 const formatActivityDuration = (seconds: number) => {
   const minutes = Math.floor(seconds / 60);
@@ -972,7 +974,6 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
   const [activityFrom, setActivityFrom] = useState(() => new Date().toISOString().slice(0, 10));
   const [activityTo, setActivityTo] = useState(() => new Date().toISOString().slice(0, 10));
   const [activityActionFilter, setActivityActionFilter] = useState<'all' | ActivityAction>('all');
-  const [activityAttentionFilter, setActivityAttentionFilter] = useState<'all' | ActivityStudent['assignmentStats']['attention']>('all');
   const [activitySearch, setActivitySearch] = useState('');
   const [studentActivityReport, setStudentActivityReport] = useState<ActivityReport | null>(null);
   const [isLoadingActivity, setIsLoadingActivity] = useState(false);
@@ -1227,7 +1228,12 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
   const [subjects, setSubjects] = useState<{ id: number; name: string }[]>([]);
   const [isLoadingGrades, setIsLoadingGrades] = useState(false);
   const [selectedSubject, setSelectedSubject] = useState('Matematika');
-  const [sessionAssessments, setSessionAssessments] = useState<{ name: string; type: string }[]>([]);
+  const [sessionAssessments, setSessionAssessments] = useState<{ name: string; type: string; semester: string | null }[]>([]);
+  // X1: 'all' is the default so legacy grades are never hidden silently;
+  // a specific label or 'belum' narrows the recap.
+  const [gradeSemesterFilter, setGradeSemesterFilter] = useState('all');
+  const [assignSemesterTarget, setAssignSemesterTarget] = useState(() => currentSemesterLabel());
+  const [isAssigningSemester, setIsAssigningSemester] = useState(false);
   const [raporScores, setRaporScores] = useState<Record<string, number | ''>>({});
   const [isSavingRapor, setIsSavingRapor] = useState(false);
 
@@ -1293,10 +1299,11 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
   useEffect(() => {
     const initialRaporScores: Record<string, number> = {};
     gradesList
-      .filter((g) => g.subject === selectedSubject && g.type === RAPOR_GRADE_TYPE && g.name === RAPOR_GRADE_NAME)
+      .filter((g) => g.subject === selectedSubject && g.type === RAPOR_GRADE_TYPE && g.name === RAPOR_GRADE_NAME
+        && (gradeSemesterFilter === 'all' || (gradeSemesterFilter === 'belum' ? !g.semester : g.semester === gradeSemesterFilter)))
       .forEach((g) => { initialRaporScores[String(g.userId)] = g.score; });
     setRaporScores(initialRaporScores);
-  }, [gradesList, selectedSubject]);
+  }, [gradesList, selectedSubject, gradeSemesterFilter]);
 
   const handleSaveRapor = async () => {
     if (!classData.classId) return;
@@ -1320,13 +1327,14 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
           name: RAPOR_GRADE_NAME,
           scores,
           classId: classData.classId,
+          semester: gradeSemesterFilter !== 'all' && gradeSemesterFilter !== 'belum' ? gradeSemesterFilter : currentSemesterLabel(),
         }),
       });
       if (!res.ok) {
         notify((await res.json()).error || 'Gagal menyimpan nilai akhir rapor.', 'error');
         return;
       }
-      notify('Nilai akhir rapor berhasil disimpan!', 'success');
+      notify(`Nilai akhir rapor semester ${gradeSemesterFilter !== 'all' && gradeSemesterFilter !== 'belum' ? gradeSemesterFilter : currentSemesterLabel()} berhasil disimpan!`, 'success');
       fetchGrades();
     } catch (err) {
       console.error('Error saving rapor grades:', err);
@@ -1338,16 +1346,53 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
 
   useEffect(() => {
     const distinct = gradesList
-      .filter(g => g.subject === selectedSubject)
-      .reduce((acc: { name: string; type: string }[], current) => {
-        const exists = acc.some(item => item.name === current.name && item.type === current.type);
+      .filter(g => g.subject === selectedSubject
+        && (gradeSemesterFilter === 'all' || (gradeSemesterFilter === 'belum' ? !g.semester : g.semester === gradeSemesterFilter)))
+      .reduce((acc: { name: string; type: string; semester: string | null }[], current) => {
+        const semester = current.semester || null;
+        const exists = acc.some(item => item.name === current.name && item.type === current.type && item.semester === semester);
         if (!exists) {
-          acc.push({ name: current.name, type: current.type });
+          acc.push({ name: current.name, type: current.type, semester });
         }
         return acc;
       }, []);
     setSessionAssessments(distinct);
-  }, [gradesList, selectedSubject]);
+  }, [gradesList, selectedSubject, gradeSemesterFilter]);
+
+  // X1: semester choices present in the data plus the running semester;
+  // legacy rows for the selected subject can be labelled in bulk.
+  const gradeSemesterOptions = [...new Set([currentSemesterLabel(), ...gradesList.map((g) => g.semester).filter(Boolean)])].sort().reverse();
+  const legacyGradeCount = gradesList.filter((g) => g.subject === selectedSubject && !g.semester).length;
+  const handleAssignLegacySemester = async () => {
+    if (!classData.classId || !legacyGradeCount) return;
+    setIsAssigningSemester(true);
+    try {
+      const res = await fetch('/api/grades/assign-semester', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ classId: classData.classId, subject: selectedSubject, semester: assignSemesterTarget }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        notify(data.error || 'Gagal menetapkan semester nilai lama.', 'error');
+        return;
+      }
+      notify(`${data.updated} nilai lama ${selectedSubject} ditetapkan ke semester ${assignSemesterTarget}.`, 'success');
+      fetchGrades();
+    } catch (err) {
+      console.error('Error assigning grade semester:', err);
+      notify('Gagal menetapkan semester nilai lama.', 'error');
+    } finally {
+      setIsAssigningSemester(false);
+    }
+  };
+  const gradeSemesterSelect = (
+    <select aria-label="Saring semester nilai" value={gradeSemesterFilter} onChange={(e) => setGradeSemesterFilter(e.target.value)} className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg px-3 py-2 text-sm">
+      <option value="all">Semua semester</option>
+      {gradeSemesterOptions.map((semester) => <option key={semester} value={semester}>Semester {semester}</option>)}
+      <option value="belum">Belum ber-semester</option>
+    </select>
+  );
 
   // Academic Sub-tabs States
   const [academicSubTab, setAcademicSubTab] = useState<'grades' | 'schedule'>(() => readWizardUrlNav()?.nav.academicSubTab ?? 'grades');
@@ -1729,10 +1774,10 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
       notify('Belum ada data penilaian untuk mata pelajaran ini.');
       return;
     }
-    const headers = sessionAssessments.map((assessment) => `<th>${assessment.type}<br>${assessment.name}</th>`).join('');
+    const headers = sessionAssessments.map((assessment) => `<th>${assessment.type}<br>${assessment.name}<br>${semesterLabelText(assessment.semester)}</th>`).join('');
     const rows = classData.students.map((student, index) => {
       const scores = sessionAssessments.map((assessment) =>
-        gradesList.find((grade) => grade.userId === Number(student.id) && grade.subject === selectedSubject && grade.type === assessment.type && grade.name === assessment.name)?.score
+        gradesList.find((grade) => grade.userId === Number(student.id) && grade.subject === selectedSubject && grade.type === assessment.type && grade.name === assessment.name && (grade.semester || null) === assessment.semester)?.score
       );
       const filledScores = scores.filter((score) => score !== undefined);
       const average = filledScores.length ? Math.round(filledScores.reduce((sum, score) => sum + score, 0) / filledScores.length) : '-';
@@ -3720,7 +3765,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                 { title: 'Galeri Kelas', description: `${classData.galleryItems.length} momen kelas`, icon: ImageIcon, color: 'text-pink-600', action: () => openSettingsSection('gallery') },
                 { title: 'Pengurus Kelas', description: `${classData.officers.length} jabatan terisi dan tugas jabatan`, icon: Award, color: 'text-emerald-600', action: () => openSettingsSection('officers') },
                 { title: 'Profil Kelas', description: 'Nama kelas dan tahun ajaran aktif', icon: Settings, color: 'text-indigo-600', action: () => openSettingsSection('profile') },
-              ].map((item) => <button key={item.title} onClick={item.action} className="rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:border-slate-700 dark:bg-slate-800"><item.icon className={`h-6 w-6 ${item.color}`} /><h4 className="mt-4 font-bold text-slate-800 dark:text-slate-100">{item.title}</h4><p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">{item.description}</p><span className="mt-4 inline-block text-xs font-bold text-violet-600 dark:text-violet-400">Buka pengaturan →</span></button>)}</div></div> : <><div className="flex items-center justify-between"><div><h3 className="text-xl font-bold text-slate-800 dark:text-slate-100">{({ teaching: 'Kelas & Guru', landing: 'Konten Landing Page', gallery: 'Galeri Kelas', officers: 'Pengurus Kelas', profile: 'Profil Kelas' } as const)[settingsView]}</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Kelola konfigurasi yang dipilih, lalu kembali ke aksi cepat.</p></div><button onClick={() => setSettingsView('overview')} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">← Aksi Cepat</button></div><div id="settings-teaching" className={`${settingsView === 'teaching' ? '' : 'hidden '}bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 space-y-6 scroll-mt-6`}>
+              ].map((item) => <button key={item.title} onClick={item.action} className="rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:border-slate-700 dark:bg-slate-800"><item.icon className={`h-6 w-6 ${item.color}`} /><h4 className="mt-4 font-bold text-slate-800 dark:text-slate-100">{item.title}</h4><p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">{item.description}</p><span className="mt-4 inline-block text-xs font-bold text-violet-600 dark:text-violet-400">Buka pengaturan →</span></button>)}</div>{userRole === 'admin' && <LegacyBankPanel />}</div> : <><div className="flex items-center justify-between"><div><h3 className="text-xl font-bold text-slate-800 dark:text-slate-100">{({ teaching: 'Kelas & Guru', landing: 'Konten Landing Page', gallery: 'Galeri Kelas', officers: 'Pengurus Kelas', profile: 'Profil Kelas' } as const)[settingsView]}</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Kelola konfigurasi yang dipilih, lalu kembali ke aksi cepat.</p></div><button onClick={() => setSettingsView('overview')} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">← Aksi Cepat</button></div><div id="settings-teaching" className={`${settingsView === 'teaching' ? '' : 'hidden '}bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 space-y-6 scroll-mt-6`}>
                 <div><h3 className="text-lg font-bold text-slate-800 dark:text-slate-100">Kelas & Penugasan Mengajar</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Kelola rombel, guru pengajar, dan akses mata pelajaran per kelas.</p></div>
                 <div className="grid gap-6 lg:grid-cols-2">
                   <section className="space-y-3"><h4 className="font-semibold text-slate-700 dark:text-slate-200">Master Kelas</h4><div className="grid grid-cols-2 gap-2"><input value={newClassName} onChange={(event) => setNewClassName(event.target.value)} placeholder="Contoh: XI TKJ B" className="rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-sm dark:border-slate-600" /><input value={newClassYear} onChange={(event) => setNewClassYear(event.target.value)} placeholder={classData.selectedYear || '2026-2027'} className="rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-sm dark:border-slate-600" /></div><button onClick={async () => { const name = newClassName.trim(), academicYear = newClassYear.trim() || classData.selectedYear || ''; if (!name || !academicYear) return; const response = await fetch('/api/classes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, academicYear }) }); if (!response.ok) return notify((await response.json()).error || 'Gagal menambah kelas.'); setNewClassName(''); setNewClassYear(''); await classData.selectClass(classData.classId || ''); }} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white"><Plus className="mr-1 inline h-4 w-4" />Tambah Kelas</button><div className="space-y-2">{classData.classes.map((item) => <div key={item.id} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-sm dark:bg-slate-900/40"><button onClick={() => classData.selectClass(item.id)} className="text-left"><span className="font-medium text-slate-800 dark:text-slate-100">{item.name}</span><span className="ml-2 text-xs text-slate-400">{item.academicYear}</span></button>{item.id !== classData.classId && <button onClick={async () => { if (!(await confirm({ title: 'Hapus kelas', message: `Hapus kelas ${item.name}?`, danger: true, confirmLabel: 'Hapus' }))) return; const response = await fetch(`/api/classes/${item.id}`, { method: 'DELETE' }); if (!response.ok) return notify((await response.json()).error || 'Gagal menghapus kelas.'); await classData.selectClass(classData.classId || ''); }} className="text-red-500"><Trash2 className="h-4 w-4" /></button>}</div>)}</div></section>
@@ -4983,9 +5028,9 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                 <div className="space-y-6">
                   <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700">
                     <div><h3 className="text-xl font-bold text-slate-800 dark:text-slate-100">Laporan Buku Nilai</h3><p className="text-sm text-slate-500 dark:text-slate-400 mt-1">Rekap nilai per mata pelajaran beserta rata-rata siswa.</p></div>
-                    <div className="flex items-center gap-3"><select value={selectedSubject} onChange={(e) => setSelectedSubject(e.target.value)} className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg px-3 py-2 text-sm">{subjects.map((subject) => <option key={subject.id} value={subject.name}>{subject.name}</option>)}</select><button onClick={handlePrintGradesPDF} className="flex items-center gap-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-4 py-2 rounded-lg"><Printer className="h-4 w-4" /> Cetak PDF</button></div>
+                    <div className="flex flex-wrap items-center gap-3"><select value={selectedSubject} onChange={(e) => setSelectedSubject(e.target.value)} className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg px-3 py-2 text-sm">{subjects.map((subject) => <option key={subject.id} value={subject.name}>{subject.name}</option>)}</select>{gradeSemesterSelect}<button onClick={handlePrintGradesPDF} className="flex items-center gap-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-4 py-2 rounded-lg"><Printer className="h-4 w-4" /> Cetak PDF</button></div>
                   </div>
-                  <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden"><div className="overflow-x-auto"><table className="w-full text-sm text-slate-600 dark:text-slate-300"><thead className="bg-slate-50 dark:bg-slate-700/50"><tr><th className="px-5 py-4 text-left">Nama Siswa</th>{sessionAssessments.map((assessment) => <th key={`${assessment.type}-${assessment.name}`} className="px-5 py-4 text-center whitespace-nowrap">{assessment.name}</th>)}<th className="px-5 py-4 text-center">Rata-rata</th></tr></thead><tbody>{classData.students.map((student) => { const scores = sessionAssessments.map((assessment) => gradesList.find((grade) => grade.userId === Number(student.id) && grade.subject === selectedSubject && grade.type === assessment.type && grade.name === assessment.name)?.score); const filled = scores.filter((score) => score !== undefined); const average = filled.length ? Math.round(filled.reduce((sum, score) => sum + score, 0) / filled.length) : '-'; return <tr key={student.id} className="border-t border-slate-100 dark:border-slate-700"><td className="px-5 py-3 font-medium">{student.name}</td>{scores.map((score, index) => <td key={index} className="px-5 py-3 text-center">{score ?? '-'}</td>)}<td className="px-5 py-3 text-center font-bold">{average}</td></tr>; })}</tbody></table></div></div>
+                  <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden"><div className="overflow-x-auto"><table className="w-full text-sm text-slate-600 dark:text-slate-300"><thead className="bg-slate-50 dark:bg-slate-700/50"><tr><th className="px-5 py-4 text-left">Nama Siswa</th>{sessionAssessments.map((assessment) => <th key={`${assessment.type}-${assessment.name}-${assessment.semester || 'belum'}`} className="px-5 py-4 text-center whitespace-nowrap">{assessment.name}<span className="block text-[10px] font-semibold text-slate-400">{semesterLabelText(assessment.semester)}</span></th>)}<th className="px-5 py-4 text-center">Rata-rata</th></tr></thead><tbody>{classData.students.map((student) => { const scores = sessionAssessments.map((assessment) => gradesList.find((grade) => grade.userId === Number(student.id) && grade.subject === selectedSubject && grade.type === assessment.type && grade.name === assessment.name && (grade.semester || null) === assessment.semester)?.score); const filled = scores.filter((score) => score !== undefined); const average = filled.length ? Math.round(filled.reduce((sum, score) => sum + score, 0) / filled.length) : '-'; return <tr key={student.id} className="border-t border-slate-100 dark:border-slate-700"><td className="px-5 py-3 font-medium">{student.name}</td>{scores.map((score, index) => <td key={index} className="px-5 py-3 text-center">{score ?? '-'}</td>)}<td className="px-5 py-3 text-center font-bold">{average}</td></tr>; })}</tbody></table></div></div>
                 </div>
               )}
 
@@ -5070,6 +5115,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                           ))}
                         </select>
                       </div>
+                      {gradeSemesterSelect}
                       <button
                         onClick={handleSaveRapor}
                         disabled={isSavingRapor}
@@ -5081,8 +5127,20 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                   </div>
 
                   <div className="rounded-xl border border-blue-100 bg-blue-50/60 px-4 py-3 text-xs leading-relaxed text-blue-800 dark:border-blue-900/50 dark:bg-blue-950/20 dark:text-blue-200">
-                    Nilai tersimpan sebagai satu kolom penilaian <b>“{RAPOR_GRADE_NAME}”</b> untuk mata pelajaran terpilih. Mengubah nilai lalu menekan <b>Simpan Nilai Akhir</b> akan memperbarui nilai yang sama — tidak membuat kolom baru. Nilai proses (tugas, ulangan, PTS, PAS) dikelola di SIMAK dan tidak dicatat di sini.
+                    Nilai tersimpan sebagai satu kolom penilaian <b>“{RAPOR_GRADE_NAME}”</b> untuk mata pelajaran terpilih, berlabel semester {gradeSemesterFilter !== 'all' && gradeSemesterFilter !== 'belum' ? gradeSemesterFilter : currentSemesterLabel()}. Mengubah nilai lalu menekan <b>Simpan Nilai Akhir</b> memperbarui nilai semester itu — tidak membuat kolom baru dan tidak mengubah nilai semester lain. Nilai proses (tugas, ulangan, PTS, PAS) dikelola di SIMAK dan tidak dicatat di sini.
                   </div>
+
+                  {legacyGradeCount > 0 && (
+                    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs leading-relaxed text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/20 dark:text-amber-200">
+                      <span><b>{legacyGradeCount} nilai lama</b> {selectedSubject} di kelas ini belum ber-semester. Nilai itu tetap tampil pada saringan “Semua semester” dan “Belum ber-semester”, dan tidak diatribusikan ke semester mana pun sampai ditetapkan.</span>
+                      <select aria-label="Semester tujuan nilai lama" value={assignSemesterTarget} onChange={(e) => setAssignSemesterTarget(e.target.value)} className="rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700 dark:border-amber-800 dark:bg-slate-900 dark:text-slate-100">
+                        {gradeSemesterOptions.map((semester) => <option key={semester} value={semester}>Semester {semester}</option>)}
+                      </select>
+                      <button type="button" onClick={handleAssignLegacySemester} disabled={isAssigningSemester} className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-amber-700 disabled:opacity-50">
+                        {isAssigningSemester ? 'Menetapkan…' : 'Tetapkan semester nilai lama'}
+                      </button>
+                    </div>
+                  )}
 
                   <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
                     <div className="overflow-x-auto">
@@ -5408,19 +5466,9 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                   </div>
                   <div className="grid gap-4 sm:grid-cols-3"><div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 dark:border-emerald-900/50 dark:bg-emerald-950/20"><p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">Online sekarang</p><p className="mt-1 text-3xl font-black text-emerald-800 dark:text-emerald-200">{studentActivityReport?.summary.onlineCount || 0}</p></div><div className="rounded-2xl border border-blue-200 bg-blue-50 p-5 dark:border-blue-900/50 dark:bg-blue-950/20"><p className="text-xs font-semibold text-blue-700 dark:text-blue-300">Siswa beraktivitas</p><p className="mt-1 text-3xl font-black text-blue-800 dark:text-blue-200">{studentActivityReport?.summary.activeStudentCount || 0}</p></div><div className="rounded-2xl border border-violet-200 bg-violet-50 p-5 dark:border-violet-900/50 dark:bg-violet-950/20"><p className="text-xs font-semibold text-violet-700 dark:text-violet-300">Total waktu aktif</p><p className="mt-1 text-2xl font-black text-violet-800 dark:text-violet-200">{formatActivityDuration(studentActivityReport?.summary.totalActiveSeconds || 0)}</p></div></div>
                   <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-800">
-                    <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between"><div><h4 className="font-bold text-slate-800 dark:text-slate-100">Daftar Aktivitas Siswa</h4><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Durasi dihitung dari waktu aktif; materi yang dibuka bukan bukti seluruh isi telah dibaca.</p>{studentActivityReport?.generatedAt && <p className="mt-1 text-[11px] text-slate-400">Diperbarui {new Date(studentActivityReport.generatedAt).toLocaleString('id-ID')}</p>}</div><button type="button" aria-label="Segarkan aktivitas siswa" onClick={fetchStudentActivity} className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700"><RefreshCw className="h-3.5 w-3.5" /> Segarkan</button></div>
-                    <div className="mb-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-6"><select aria-label="Filter kelas aktivitas" value={monitoringClassFilter} onChange={(event) => setMonitoringClassFilter(event.target.value)} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"><option value="all">Semua kelas</option>{classData.classes.filter((item) => item.status === 'Aktif').map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><input aria-label="Tanggal mulai aktivitas" type="date" value={activityFrom} onChange={(event) => setActivityFrom(event.target.value)} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100" /><input aria-label="Tanggal akhir aktivitas" type="date" value={activityTo} onChange={(event) => setActivityTo(event.target.value)} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100" /><select aria-label="Filter jenis aktivitas" value={activityActionFilter} onChange={(event) => setActivityActionFilter(event.target.value as typeof activityActionFilter)} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"><option value="all">Semua aktivitas</option>{Object.entries(activityLabels).filter(([key]) => key !== 'logout').map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select><select aria-label="Filter tindak lanjut" value={activityAttentionFilter} onChange={(event) => setActivityAttentionFilter(event.target.value as typeof activityAttentionFilter)} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"><option value="all">Semua tindak lanjut</option><option value="overdue">Lewat tenggat</option><option value="opened_pending">Sudah membuka</option><option value="not_started">Belum mulai</option><option value="none">Tidak perlu tindak lanjut</option></select><input aria-label="Cari aktivitas berdasarkan nama siswa" value={activitySearch} onChange={(event) => setActivitySearch(event.target.value)} placeholder="Cari nama siswa..." className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100" /></div>
-                    {studentActivityReport && (() => {
-                      const students = studentActivityReport.students;
-                      const count = (attention: ActivityStudent['assignmentStats']['attention']) => students.filter((student) => student.assignmentStats.attention === attention).length;
-                      return <div className="mb-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                        <div className="rounded-xl border border-rose-100 bg-rose-50/60 p-3 dark:border-rose-900/40 dark:bg-rose-950/15"><p className="text-[11px] font-bold uppercase text-rose-600 dark:text-rose-300">Lewat tenggat</p><p className="mt-1 text-xl font-black text-rose-700 dark:text-rose-200">{count('overdue')} siswa</p></div>
-                        <div className="rounded-xl border border-amber-100 bg-amber-50/60 p-3 dark:border-amber-900/40 dark:bg-amber-950/15"><p className="text-[11px] font-bold uppercase text-amber-600 dark:text-amber-300">Sudah membuka</p><p className="mt-1 text-xl font-black text-amber-700 dark:text-amber-200">{count('opened_pending')} siswa</p></div>
-                        <div className="rounded-xl border border-blue-100 bg-blue-50/60 p-3 dark:border-blue-900/40 dark:bg-blue-950/15"><p className="text-[11px] font-bold uppercase text-blue-600 dark:text-blue-300">Belum mulai</p><p className="mt-1 text-xl font-black text-blue-700 dark:text-blue-200">{count('not_started')} siswa</p></div>
-                        <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 p-3 dark:border-emerald-900/40 dark:bg-emerald-950/15"><p className="text-[11px] font-bold uppercase text-emerald-600 dark:text-emerald-300">Tidak perlu tindak lanjut</p><p className="mt-1 text-xl font-black text-emerald-700 dark:text-emerald-200">{count('none')} siswa</p></div>
-                      </div>;
-                    })()}
-                    {isLoadingActivity && !studentActivityReport ? <p className="py-10 text-center text-sm text-slate-400">Memuat aktivitas siswa…</p> : (() => { const rows = (studentActivityReport?.students || []).filter((student) => (activityAttentionFilter === 'all' || student.assignmentStats.attention === activityAttentionFilter) && (!activitySearch.trim() || student.name.toLowerCase().includes(activitySearch.trim().toLowerCase()) || student.identifier.includes(activitySearch.trim()))); return rows.length === 0 ? <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-400 dark:border-slate-700">Belum ada data aktivitas pada periode ini.</p> : <><div className="space-y-3 md:hidden">{rows.map((student) => <article key={student.id} className="rounded-xl border border-slate-200 p-4 dark:border-slate-700"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate font-bold text-slate-800 dark:text-slate-100">{student.name}</p><p className="mt-1 text-xs text-slate-400">{student.className} · {student.identifier}</p></div>{student.online ? <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"><span className="h-2 w-2 rounded-full bg-emerald-500" /> Online</span> : <span className="shrink-0 text-xs text-slate-400">Offline</span>}</div><div className="mt-3 grid grid-cols-2 gap-2 text-xs"><div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-900/50"><p className="text-slate-400">Waktu aktif</p><p className="mt-1 font-bold text-slate-700 dark:text-slate-200">{formatActivityDuration(student.totalActiveSeconds)}</p></div><div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-900/50"><p className="text-slate-400">Aktivitas</p><p className="mt-1 font-bold text-slate-700 dark:text-slate-200">{student.activityCount} event</p></div></div><p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{student.latestActivity ? `${activityLabels[student.latestActivity.action]}${student.latestActivity.resourceTitle ? ` · ${student.latestActivity.resourceTitle}` : ''}` : 'Belum ada aktivitas'}</p><div className="mt-3 flex items-center justify-between gap-3"><span className={student.assignmentStats.attention === 'overdue' ? 'font-bold text-rose-600 dark:text-rose-300' : student.assignmentStats.attention === 'none' ? 'text-emerald-600 dark:text-emerald-300' : 'font-semibold text-amber-600 dark:text-amber-300'}>{activityAttentionLabels[student.assignmentStats.attention]}</span><button type="button" onClick={() => setSelectedActivityStudentId(selectedActivityStudentId === student.id ? null : student.id)} className="rounded-lg px-3 py-2 text-xs font-bold text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/30">{selectedActivityStudentId === student.id ? 'Tutup' : 'Detail'}</button></div></article>)}</div><div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[900px] text-left text-sm"><thead className="border-b border-slate-200 text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400"><tr><th className="px-3 py-3">Siswa</th><th className="px-3 py-3">Status</th><th className="px-3 py-3">Waktu aktif</th><th className="px-3 py-3">Aktivitas</th><th className="px-3 py-3">Tindak lanjut</th><th className="px-3 py-3">Terakhir aktif</th><th className="px-3 py-3"></th></tr></thead><tbody className="divide-y divide-slate-100 dark:divide-slate-700">{rows.map((student) => <tr key={student.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/30"><td className="px-3 py-3"><p className="font-bold text-slate-800 dark:text-slate-100">{student.name}</p><p className="text-[11px] text-slate-400">{student.className} · {student.identifier}</p></td><td className="px-3 py-3">{student.online ? <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"><span className="h-2 w-2 rounded-full bg-emerald-500" /> Online</span> : <span className="text-xs text-slate-400">Offline</span>}</td><td className="px-3 py-3 font-semibold text-slate-700 dark:text-slate-200">{formatActivityDuration(student.totalActiveSeconds)}</td><td className="px-3 py-3"><span className="font-semibold text-slate-700 dark:text-slate-200">{student.activityCount}</span><span className="ml-1 text-xs text-slate-400">event</span>{student.latestActivity && <p className="mt-1 max-w-[230px] truncate text-[11px] text-slate-400">{activityLabels[student.latestActivity.action]}{student.latestActivity.resourceTitle ? ` · ${student.latestActivity.resourceTitle}` : ''}</p>}</td><td className="px-3 py-3"><span className={student.assignmentStats.attention === 'overdue' ? 'font-bold text-rose-600 dark:text-rose-300' : student.assignmentStats.attention === 'none' ? 'text-emerald-600 dark:text-emerald-300' : 'font-semibold text-amber-600 dark:text-amber-300'}>{activityAttentionLabels[student.assignmentStats.attention]}</span><p className="mt-1 text-[11px] text-slate-400">{student.assignmentStats.pendingCount} tertunda · {student.assignmentStats.lateCount} terlambat</p></td><td className="px-3 py-3 text-xs text-slate-500 dark:text-slate-400">{student.lastActiveAt ? new Date(student.lastActiveAt).toLocaleString('id-ID') : 'Belum aktif'}</td><td className="px-3 py-3 text-right"><button onClick={() => setSelectedActivityStudentId(selectedActivityStudentId === student.id ? null : student.id)} className="rounded-lg px-3 py-2 text-xs font-bold text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/30">{selectedActivityStudentId === student.id ? 'Tutup' : 'Detail'}</button></td></tr>)}</tbody></table></div></>; })()}
+                    <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between"><div><h4 className="font-bold text-slate-800 dark:text-slate-100">Daftar Aktivitas Siswa</h4><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Durasi dihitung dari waktu aktif di WebKelas; materi dan tugas dikelola di SIMAK.</p>{studentActivityReport?.generatedAt && <p className="mt-1 text-[11px] text-slate-400">Diperbarui {new Date(studentActivityReport.generatedAt).toLocaleString('id-ID')}</p>}</div><button type="button" aria-label="Segarkan aktivitas siswa" onClick={fetchStudentActivity} className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700"><RefreshCw className="h-3.5 w-3.5" /> Segarkan</button></div>
+                    <div className="mb-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-6"><select aria-label="Filter kelas aktivitas" value={monitoringClassFilter} onChange={(event) => setMonitoringClassFilter(event.target.value)} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"><option value="all">Semua kelas</option>{classData.classes.filter((item) => item.status === 'Aktif').map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><input aria-label="Tanggal mulai aktivitas" type="date" value={activityFrom} onChange={(event) => setActivityFrom(event.target.value)} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100" /><input aria-label="Tanggal akhir aktivitas" type="date" value={activityTo} onChange={(event) => setActivityTo(event.target.value)} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100" /><select aria-label="Filter jenis aktivitas" value={activityActionFilter} onChange={(event) => setActivityActionFilter(event.target.value as typeof activityActionFilter)} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"><option value="all">Semua aktivitas</option>{Object.entries(activityLabels).filter(([key]) => key !== 'logout').map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select><input aria-label="Cari aktivitas berdasarkan nama siswa" value={activitySearch} onChange={(event) => setActivitySearch(event.target.value)} placeholder="Cari nama siswa..." className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100" /></div>
+                    {isLoadingActivity && !studentActivityReport ? <p className="py-10 text-center text-sm text-slate-400">Memuat aktivitas siswa…</p> : (() => { const rows = (studentActivityReport?.students || []).filter((student) => (!activitySearch.trim() || student.name.toLowerCase().includes(activitySearch.trim().toLowerCase()) || student.identifier.includes(activitySearch.trim()))); return rows.length === 0 ? <p className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-400 dark:border-slate-700">Belum ada data aktivitas pada periode ini.</p> : <><div className="space-y-3 md:hidden">{rows.map((student) => <article key={student.id} className="rounded-xl border border-slate-200 p-4 dark:border-slate-700"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate font-bold text-slate-800 dark:text-slate-100">{student.name}</p><p className="mt-1 text-xs text-slate-400">{student.className} · {student.identifier}</p></div>{student.online ? <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"><span className="h-2 w-2 rounded-full bg-emerald-500" /> Online</span> : <span className="shrink-0 text-xs text-slate-400">Offline</span>}</div><div className="mt-3 grid grid-cols-2 gap-2 text-xs"><div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-900/50"><p className="text-slate-400">Waktu aktif</p><p className="mt-1 font-bold text-slate-700 dark:text-slate-200">{formatActivityDuration(student.totalActiveSeconds)}</p></div><div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-900/50"><p className="text-slate-400">Aktivitas</p><p className="mt-1 font-bold text-slate-700 dark:text-slate-200">{student.activityCount} event</p></div></div><p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{student.latestActivity ? `${activityLabels[student.latestActivity.action]}${student.latestActivity.resourceTitle ? ` · ${student.latestActivity.resourceTitle}` : ''}` : 'Belum ada aktivitas'}</p><div className="mt-3 flex items-center justify-between gap-3"><span className="text-xs text-slate-400">{student.lastActiveAt ? `Terakhir aktif ${new Date(student.lastActiveAt).toLocaleString('id-ID')}` : 'Belum aktif'}</span><button type="button" onClick={() => setSelectedActivityStudentId(selectedActivityStudentId === student.id ? null : student.id)} className="rounded-lg px-3 py-2 text-xs font-bold text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/30">{selectedActivityStudentId === student.id ? 'Tutup' : 'Detail'}</button></div></article>)}</div><div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[900px] text-left text-sm"><thead className="border-b border-slate-200 text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400"><tr><th className="px-3 py-3">Siswa</th><th className="px-3 py-3">Status</th><th className="px-3 py-3">Waktu aktif</th><th className="px-3 py-3">Aktivitas</th><th className="px-3 py-3">Terakhir aktif</th><th className="px-3 py-3"></th></tr></thead><tbody className="divide-y divide-slate-100 dark:divide-slate-700">{rows.map((student) => <tr key={student.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/30"><td className="px-3 py-3"><p className="font-bold text-slate-800 dark:text-slate-100">{student.name}</p><p className="text-[11px] text-slate-400">{student.className} · {student.identifier}</p></td><td className="px-3 py-3">{student.online ? <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"><span className="h-2 w-2 rounded-full bg-emerald-500" /> Online</span> : <span className="text-xs text-slate-400">Offline</span>}</td><td className="px-3 py-3 font-semibold text-slate-700 dark:text-slate-200">{formatActivityDuration(student.totalActiveSeconds)}</td><td className="px-3 py-3"><span className="font-semibold text-slate-700 dark:text-slate-200">{student.activityCount}</span><span className="ml-1 text-xs text-slate-400">event</span>{student.latestActivity && <p className="mt-1 max-w-[230px] truncate text-[11px] text-slate-400">{activityLabels[student.latestActivity.action]}{student.latestActivity.resourceTitle ? ` · ${student.latestActivity.resourceTitle}` : ''}</p>}</td><td className="px-3 py-3 text-xs text-slate-500 dark:text-slate-400">{student.lastActiveAt ? new Date(student.lastActiveAt).toLocaleString('id-ID') : 'Belum aktif'}</td><td className="px-3 py-3 text-right"><button onClick={() => setSelectedActivityStudentId(selectedActivityStudentId === student.id ? null : student.id)} className="rounded-lg px-3 py-2 text-xs font-bold text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/30">{selectedActivityStudentId === student.id ? 'Tutup' : 'Detail'}</button></td></tr>)}</tbody></table></div></>; })()}
                   </section>
                   {selectedActivityStudentId && studentActivityReport && (() => {
                     const student = studentActivityReport.students.find((item) => item.id === selectedActivityStudentId);
@@ -5444,7 +5492,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                               <div className="rounded-xl bg-slate-50 p-4 dark:bg-slate-900/50"><p className="text-xs text-slate-400">Status</p><p className="mt-1 font-bold text-slate-700 dark:text-slate-200">{student.online ? 'Online' : 'Offline'}</p></div>
                               <div className="rounded-xl bg-slate-50 p-4 dark:bg-slate-900/50"><p className="text-xs text-slate-400">Waktu aktif</p><p className="mt-1 font-bold text-slate-700 dark:text-slate-200">{formatActivityDuration(student.totalActiveSeconds)}</p></div>
                               <div className="rounded-xl bg-slate-50 p-4 dark:bg-slate-900/50"><p className="text-xs text-slate-400">Sesi / aktivitas</p><p className="mt-1 font-bold text-slate-700 dark:text-slate-200">{student.sessionCount} / {student.activityCount}</p></div>
-                              <div className="rounded-xl bg-slate-50 p-4 dark:bg-slate-900/50"><p className="text-xs text-slate-400">Tugas tertunda</p><p className="mt-1 font-bold text-slate-700 dark:text-slate-200">{student.assignmentStats.pendingCount} · {student.assignmentStats.lateCount} terlambat</p></div>
+                              <div className="rounded-xl bg-slate-50 p-4 dark:bg-slate-900/50"><p className="text-xs text-slate-400">Terakhir aktif</p><p className="mt-1 font-bold text-slate-700 dark:text-slate-200">{student.lastActiveAt ? new Date(student.lastActiveAt).toLocaleString('id-ID') : 'Belum aktif'}</p></div>
                             </div>
                             <div className="mt-6 grid gap-6 lg:grid-cols-[1.3fr_1fr]">
                               <section>

@@ -95,40 +95,6 @@ export const attendance = sqliteTable('attendance', {
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
 });
 
-export const assignments = sqliteTable('assignments', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  title: text('title').notNull(),
-  description: text('description'),
-  type: text('type').notNull().default('tugas'), // 'tugas' or 'materi'
-  status: text('status', { enum: ['draft', 'published', 'archived'] }).notNull().default('published'),
-  filePath: text('file_path'),
-  fileOriginalName: text('file_original_name'),
-  fileMimeType: text('file_mime_type'),
-  fileSizeBytes: integer('file_size_bytes'),
-  dueDate: integer('due_date', { mode: 'timestamp' }),
-  publishedAt: integer('published_at', { mode: 'timestamp' }),
-  createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
-});
-
-export const assignmentClasses = sqliteTable('assignment_classes', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  assignmentId: integer('assignment_id').notNull().references(() => assignments.id),
-  classId: integer('class_id').notNull().references(() => classes.id),
-  createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
-});
-
-export const submissions = sqliteTable('submissions', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  assignmentId: integer('assignment_id').notNull().references(() => assignments.id),
-  userId: integer('user_id').notNull().references(() => users.id),
-  filePath: text('file_path').notNull(),
-  originalName: text('original_name'),
-  mimeType: text('mime_type'),
-  sizeBytes: integer('size_bytes'),
-  grade: integer('grade'),
-  submittedAt: integer('submitted_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
-});
-
 export const announcements = sqliteTable('announcements', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   // P1: explicit audience. 'sekolah' shows on every class page (classId
@@ -195,6 +161,10 @@ export const grades = sqliteTable('grades', {
   type: text('type').notNull(), // 'Tugas', 'Ulangan', 'PTS', 'PAS'
   name: text('name').notNull(), // e.g. 'Tugas 1', 'Ulangan Harian 1'
   score: integer('score').notNull(),
+  // X1: semester label e.g. '2026/2027-Ganjil'. Null = legacy grade that
+  // predates semester labels ("belum ber-semester"); never silently
+  // attributed to a semester, assigned explicitly by a manager.
+  semester: text('semester'),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
 });
 

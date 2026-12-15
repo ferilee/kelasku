@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 
-export type StudentActivityAction = 'page_view' | 'material_opened' | 'material_downloaded' | 'assignment_opened';
+// X1: bank lama dipensiunkan; klien hanya melaporkan kunjungan halaman.
+export type StudentActivityAction = 'page_view';
 
 type ActivityDetails = {
   page?: string;

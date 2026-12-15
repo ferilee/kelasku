@@ -1,10 +1,9 @@
 import { Hono } from 'hono';
 import { serveStatic } from 'hono/bun';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { db } from './server/db';
-import { announcements, teachingAnnouncements, agenda, quotes, users, attendance, grades, subjects, classOfficers, assignments, assignmentClasses, submissions, schedules, attendanceReminderExceptions, scheduleChangeRequests, teachingJournals, behaviorRecords, achievements, pageSettings, galleryItems, classes, teachingAssignments, userRoles, studentCases, caseUpdates, studentActivitySessions, studentActivityLogs, studentLearningProfiles, studentLearningObservations, studentLearningCheckpoints, studentLearningInterventions, studentLearningInterventionMembers, studentLearningInterventionEvaluations, studentLoginEvents, ruasLinkAttempts, studentContactNotes, studentDevelopmentNotes } from './server/db/schema';
+import { db, legacyBankCounts, readLegacyBankArchive, dropLegacyBankTables } from './server/db';
+import { announcements, teachingAnnouncements, agenda, quotes, users, attendance, grades, subjects, classOfficers, schedules, attendanceReminderExceptions, scheduleChangeRequests, teachingJournals, behaviorRecords, achievements, pageSettings, galleryItems, classes, teachingAssignments, userRoles, studentCases, caseUpdates, studentActivitySessions, studentActivityLogs, studentLearningProfiles, studentLearningObservations, studentLearningCheckpoints, studentLearningInterventions, studentLearningInterventionMembers, studentLearningInterventionEvaluations, studentLoginEvents, ruasLinkAttempts, studentContactNotes, studentDevelopmentNotes } from './server/db/schema';
 import { eq, and, like, isNull, isNotNull, inArray, lt, lte, gte, ne, desc } from 'drizzle-orm';
-import { deleteObject, getStorageErrorCode, isRustFsReference, MAX_ASSIGNMENT_FILE_SIZE, MAX_SUBMISSION_FILE_SIZE, readObject, storageErrorResponse, uploadPdf } from './server/storage';
 
 const app = new Hono();
 
@@ -14,7 +13,10 @@ type ActivitySession = { user: AuthUser; expiresAt: number; activitySessionId?: 
 const activeSessions = new Map<string, ActivitySession>();
 const ACTIVITY_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const ACTIVITY_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
-const CLIENT_ACTIVITY_ACTIONS = new Set<ActivityAction>(['page_view', 'material_opened', 'material_downloaded', 'assignment_opened', 'assignment_submitted']);
+// X1: the legacy bank is retired, so clients can no longer report
+// material/assignment activity. Historical log rows keep their action
+// labels in reports; only new client events are limited to page views.
+const CLIENT_ACTIVITY_ACTIONS = new Set<ActivityAction>(['page_view']);
 const JAKARTA_TIME_ZONE = 'Asia/Jakarta';
 const REMINDER_GRACE_MS = 15 * 60 * 1000;
 const REMINDER_LOOKBACK_DAYS = 7;
@@ -366,6 +368,21 @@ function jakartaTodayString(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: JAKARTA_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 }
 
+// X1: nilai ber-semester. Label format '2026/2027-Ganjil' / '-Genap',
+// following the school calendar: Ganjil starts in July, Genap in January.
+// Legacy grades keep semester NULL ("belum ber-semester") until assigned.
+function currentSemesterLabel(today = jakartaTodayString()): string {
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  return month >= 7 ? `${year}/${year + 1}-Ganjil` : `${year - 1}/${year}-Genap`;
+}
+
+function isValidSemesterLabel(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = /^(\d{4})\/(\d{4})-(Ganjil|Genap)$/.exec(value);
+  return match !== null && Number(match[2]) === Number(match[1]) + 1;
+}
+
 // The fallback window is open only when a well-formed date is configured
 // and Jakarta's today has not passed it. An empty/invalid value closes the
 // window, so local student passwords die unless a date is deliberately set.
@@ -676,88 +693,6 @@ async function mayAccessClass(user: AuthUser | null, classId: number) {
   if (!user) return true;
   const ids = await accessibleClassIds(user);
   return ids === null || ids.includes(classId);
-}
-
-function parseTargetClassIds(value: unknown) {
-  if (!Array.isArray(value)) return [];
-  return [...new Set(value.map((item) => Number(item)).filter((item) => Number.isInteger(item) && item > 0))];
-}
-
-async function getAssignmentTargetMap(assignmentIds: number[]) {
-  const targetMap = new Map<number, Array<{ id: number; name: string; academicYear: string }>>();
-  if (!assignmentIds.length) return targetMap;
-  const rows = await db.select({
-    assignmentId: assignmentClasses.assignmentId,
-    id: classes.id,
-    name: classes.name,
-    academicYear: classes.academicYear,
-  }).from(assignmentClasses).innerJoin(classes, eq(assignmentClasses.classId, classes.id)).where(inArray(assignmentClasses.assignmentId, assignmentIds));
-  for (const row of rows) {
-    const current = targetMap.get(row.assignmentId) || [];
-    current.push({ id: row.id, name: row.name, academicYear: row.academicYear });
-    targetMap.set(row.assignmentId, current);
-  }
-  return targetMap;
-}
-
-async function serializeAssignments(items: typeof assignments.$inferSelect[]) {
-  const targetMap = await getAssignmentTargetMap(items.map((item) => item.id));
-  return items.map((item) => {
-    const targetClasses = targetMap.get(item.id) || [];
-    return {
-      ...item,
-      targetClassIds: targetClasses.map((target) => target.id),
-      targetClasses,
-      fileName: assignmentFileName(item),
-      fileDownloadUrl: assignmentDownloadUrl(item.id, item.filePath),
-    };
-  });
-}
-
-async function canManageAssignmentTargets(user: AuthUser, targetClassIds: number[]) {
-  if (!targetClassIds.length) return false;
-  const existingClasses = await db.select({ id: classes.id }).from(classes).where(inArray(classes.id, targetClassIds));
-  if (existingClasses.length !== targetClassIds.length) return false;
-  return (await Promise.all(targetClassIds.map((classId) => mayAccessClass(user, classId)))).every(Boolean);
-}
-
-function submissionDownloadUrl(submissionId: number | null | undefined, filePath: string | null | undefined) {
-  if (!submissionId || !filePath || filePath === 'N/A') return null;
-  if (isRustFsReference(filePath)) return `/api/submissions/${submissionId}/download`;
-  return /^https?:\/\//i.test(filePath) ? filePath : null;
-}
-
-function submissionFileName(submission: { originalName?: string | null; filePath?: string | null } | null | undefined) {
-  if (!submission?.filePath || submission.filePath === 'N/A') return null;
-  if (submission.originalName) return submission.originalName;
-  return submission.filePath.split('/').pop() || 'File tugas';
-}
-
-function assignmentFileName(assignment: { fileOriginalName?: string | null; filePath?: string | null } | null | undefined) {
-  if (!assignment?.filePath) return null;
-  return assignment.fileOriginalName || assignment.filePath.split('/').pop() || 'File pendukung';
-}
-
-function assignmentDownloadUrl(assignmentId: number | null | undefined, filePath: string | null | undefined) {
-  if (!assignmentId || !filePath) return null;
-  if (isRustFsReference(filePath)) return `/api/assignments/${assignmentId}/file`;
-  return /^https?:\/\//i.test(filePath) ? filePath : null;
-}
-
-function storageFailure(c: any, error: unknown) {
-  const code = getStorageErrorCode(error);
-  return code ? c.json(storageErrorResponse(code), code === 'STORAGE_FORBIDDEN' ? 403 : 503) : null;
-}
-
-async function readPdfUpload(value: FormDataEntryValue | null, label: string) {
-  if (!(value instanceof File)) throw new Error(`Pilih file PDF ${label}.`);
-  if (value.size <= 0 || value.size > MAX_ASSIGNMENT_FILE_SIZE) throw new Error('Ukuran PDF harus lebih dari 0 dan maksimal 10 MB.');
-  const originalName = value.name.trim().replace(/[\\/\r\n]/g, '_') || 'materi.pdf';
-  if (!originalName.toLowerCase().endsWith('.pdf')) throw new Error('File pendukung harus berformat PDF.');
-  if (value.type && !['application/pdf', 'application/octet-stream'].includes(value.type)) throw new Error('Tipe file yang diizinkan hanya PDF.');
-  const signature = new TextDecoder().decode(new Uint8Array(await value.slice(0, 4).arrayBuffer()));
-  if (signature !== '%PDF') throw new Error('Isi file tidak dikenali sebagai PDF.');
-  return { file: value, originalName };
 }
 
 async function mayTeachSubject(user: AuthUser, classId: number, subject: string) {
@@ -1278,8 +1213,8 @@ app.use('/api/*', async (c, next) => {
   if (c.req.method === 'GET' && c.req.path === '/api/class-data') return next();
   const user = getAuthenticatedUser(c);
   if (!user) return c.json({ error: 'Silakan masuk terlebih dahulu.' }, 401);
-  const teacherWritePath = (c.req.method === 'POST' && (c.req.path === '/api/grades' || c.req.path === '/api/behavior' || c.req.path === '/api/attendance' || c.req.path === '/api/assignments' || c.req.path === '/api/teaching-announcements' || c.req.path === '/api/schedule-change-requests' || c.req.path === '/api/teaching-journals' || c.req.path === '/api/student-learning-interventions' || /^\/api\/student-learning-interventions\/\d+\/evaluations$/.test(c.req.path) || /^\/api\/attendance-reminders\/\d+\/skip$/.test(c.req.path) || /^\/api\/student-learning-profiles\/\d+\/(observations|checkpoints)$/.test(c.req.path))) || (c.req.method === 'PUT' && (c.req.path.startsWith('/api/assignments/') || c.req.path.startsWith('/api/teaching-journals/') || /^\/api\/student-learning-profiles\/\d+$/.test(c.req.path) || /^\/api\/student-learning-interventions\/\d+$/.test(c.req.path))) || (c.req.method === 'PATCH' && (c.req.path.startsWith('/api/schedule-change-requests/') || /^\/api\/student-learning-interventions\/\d+$/.test(c.req.path))) || (c.req.method === 'DELETE' && (c.req.path.startsWith('/api/behavior/') || c.req.path.startsWith('/api/teaching-announcements/') || c.req.path.startsWith('/api/assignments/') || c.req.path.startsWith('/api/teaching-journals/') || /^\/api\/attendance-reminders\/\d+\/skip$/.test(c.req.path) || /^\/api\/student-learning-(observations|checkpoints|interventions)\/\d+$/.test(c.req.path)));
-  const studentWritePath = (c.req.method === 'POST' && (c.req.path === '/api/activity/heartbeat' || c.req.path === '/api/activity/events' || /^\/api\/student\/\d+\/submissions$/.test(c.req.path)));
+  const teacherWritePath = (c.req.method === 'POST' && (c.req.path === '/api/grades' || c.req.path === '/api/behavior' || c.req.path === '/api/attendance' || c.req.path === '/api/teaching-announcements' || c.req.path === '/api/schedule-change-requests' || c.req.path === '/api/teaching-journals' || c.req.path === '/api/student-learning-interventions' || /^\/api\/student-learning-interventions\/\d+\/evaluations$/.test(c.req.path) || /^\/api\/attendance-reminders\/\d+\/skip$/.test(c.req.path) || /^\/api\/student-learning-profiles\/\d+\/(observations|checkpoints)$/.test(c.req.path))) || (c.req.method === 'PUT' && (c.req.path.startsWith('/api/teaching-journals/') || /^\/api\/student-learning-profiles\/\d+$/.test(c.req.path) || /^\/api\/student-learning-interventions\/\d+$/.test(c.req.path))) || (c.req.method === 'PATCH' && (c.req.path.startsWith('/api/schedule-change-requests/') || /^\/api\/student-learning-interventions\/\d+$/.test(c.req.path))) || (c.req.method === 'DELETE' && (c.req.path.startsWith('/api/behavior/') || c.req.path.startsWith('/api/teaching-announcements/') || c.req.path.startsWith('/api/teaching-journals/') || /^\/api\/attendance-reminders\/\d+\/skip$/.test(c.req.path) || /^\/api\/student-learning-(observations|checkpoints|interventions)\/\d+$/.test(c.req.path)));
+  const studentWritePath = (c.req.method === 'POST' && (c.req.path === '/api/activity/heartbeat' || c.req.path === '/api/activity/events'));
   if (!canManageClass(user) && user.roles.includes('teacher') && c.req.method !== 'GET' && !teacherWritePath && !studentWritePath) {
     return c.json({ error: 'Fitur ini hanya dapat dikelola wali kelas.' }, 403);
   }
@@ -1342,9 +1277,6 @@ async function buildStudentActivityReport(user: AuthUser, query: ActivityReportQ
   if (query.studentId && !visibleStudents.some((student) => student.id === query.studentId)) return null;
   const studentIds = visibleStudents.map((student) => student.id);
   const classRows = await db.select({ id: classes.id, name: classes.name, academicYear: classes.academicYear }).from(classes);
-  const allAssignments = await db.select().from(assignments);
-  const assignmentTargetMap = await getAssignmentTargetMap(allAssignments.map((item) => item.id));
-  const submissionRows = studentIds.length ? await db.select().from(submissions).where(inArray(submissions.userId, studentIds)) : [];
   if (!studentIds.length) {
     return { generatedAt: new Date().toISOString(), from: query.from || null, to: query.to || null, summary: { onlineCount: 0, activeStudentCount: 0, totalActiveSeconds: 0, sessionCount: 0, activityCount: 0 }, students: [], sessions: [], activities: [] };
   }
@@ -1378,21 +1310,6 @@ async function buildStudentActivityReport(user: AuthUser, query: ActivityReportQ
       totalActiveSeconds: studentSessions.reduce((total, session) => total + session.activeSeconds, 0),
       sessionCount: studentSessions.length, activityCount: studentActivities.length,
       latestActivity: latestActivity ? { action: latestActivity.action, occurredAt: latestActivity.occurredAt.toISOString(), page: latestActivity.page, resourceTitle: latestActivity.resourceTitle } : null,
-      assignmentStats: (() => {
-        const classAssignments = allAssignments.filter((item) => item.status === 'published' && item.type === 'tugas' && (assignmentTargetMap.get(item.id) || []).some((target) => target.id === student.classId));
-        const studentSubmissions = submissionRows.filter((submission) => submission.userId === student.id && submission.filePath !== 'N/A');
-        const submittedIds = new Set(studentSubmissions.map((submission) => submission.assignmentId));
-        const openedIds = new Set(studentActivities.filter((activity) => activity.action === 'assignment_opened' && activity.resourceId).map((activity) => Number(activity.resourceId)));
-        const overdueCount = classAssignments.filter((item) => Boolean(item.dueDate && item.dueDate.getTime() < now && !submittedIds.has(item.id))).length;
-        const openedPendingCount = classAssignments.filter((item) => openedIds.has(item.id) && !submittedIds.has(item.id)).length;
-        const pendingCount = classAssignments.filter((item) => !submittedIds.has(item.id)).length;
-        const lateCount = studentSubmissions.filter((submission) => {
-          const assignment = allAssignments.find((item) => item.id === submission.assignmentId);
-          return Boolean(assignment?.dueDate && submission.submittedAt.getTime() > assignment.dueDate.getTime());
-        }).length;
-        const attention = overdueCount > 0 ? 'overdue' : openedPendingCount > 0 ? 'opened_pending' : pendingCount > 0 ? 'not_started' : 'none';
-        return { total: classAssignments.length, pendingCount, overdueCount, lateCount, attention };
-      })(),
     };
   });
   return {
@@ -2387,6 +2304,110 @@ app.post('/api/public-content/cleanup-seed', async (c) => {
   }
 });
 
+// X1: pensiun bank materi/tugas lama. Materi/tugas sudah pindah ke SIMAK,
+// so the old bank is archived first and retired second, both as explicit
+// admin actions. Nothing is deleted at startup or by migration; a fresh
+// database simply has no bank tables, and a retired one never recreates
+// them. Guard: the archive export is recorded server-side together with
+// the row counts it covered, and retirement only proceeds while those
+// counts still match the live tables, plus an explicit affirmation that
+// the archive file is saved and a typed confirmation.
+const LEGACY_BANK_ARCHIVE_KEY = 'legacy_bank_archive_export';
+const LEGACY_BANK_RETIRED_KEY = 'legacy_bank_retired_at';
+
+async function legacyBankSetting(key: string): Promise<string | null> {
+  const rows = await db.select().from(pageSettings).where(eq(pageSettings.key, key)).limit(1);
+  return rows[0]?.value || null;
+}
+
+async function setLegacyBankSetting(key: string, value: string) {
+  await db.insert(pageSettings).values({ key, value, updatedAt: new Date() })
+    .onConflictDoUpdate({ target: pageSettings.key, set: { value, updatedAt: new Date() } });
+}
+
+function requireLegacyBankAdmin(c: any) {
+  const user = getAuthenticatedUser(c);
+  return user && user.roles.includes('admin') ? user : null;
+}
+
+app.get('/api/legacy-bank/status', async (c) => {
+  try {
+    if (!requireLegacyBankAdmin(c)) return c.json({ error: 'Status bank lama hanya untuk admin.' }, 403);
+    const counts = legacyBankCounts();
+    const retired = Object.values(counts).every((value) => value === null);
+    const archiveRaw = await legacyBankSetting(LEGACY_BANK_ARCHIVE_KEY);
+    let archive: { exportedAt: string; counts: typeof counts } | null = null;
+    try { archive = archiveRaw ? JSON.parse(archiveRaw) : null; } catch { archive = null; }
+    const archiveCurrent = Boolean(archive) && JSON.stringify(archive!.counts) === JSON.stringify(counts);
+    return c.json({
+      retired,
+      counts,
+      archiveExportedAt: archive?.exportedAt || null,
+      archiveCurrent,
+      retiredAt: await legacyBankSetting(LEGACY_BANK_RETIRED_KEY),
+    });
+  } catch (err: any) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
+app.get('/api/legacy-bank/archive', async (c) => {
+  try {
+    const user = requireLegacyBankAdmin(c);
+    if (!user) return c.json({ error: 'Arsip bank lama hanya untuk admin.' }, 403);
+    const counts = legacyBankCounts();
+    if (Object.values(counts).every((value) => value === null)) {
+      return c.json({ error: 'Bank materi/tugas lama sudah dipensiunkan; tidak ada lagi yang diarsipkan.' }, 409);
+    }
+    const exportedAt = new Date().toISOString();
+    const archive = {
+      kind: 'webkelas-legacy-bank-archive',
+      version: 1,
+      exportedAt,
+      exportedBy: user.name,
+      note: 'Arsip bank materi/tugas lama WebKelas sebelum dipensiunkan (X1). Kolom file_path menyimpan rujukan penyimpanan berkas PDF; berkasnya sendiri tetap di object storage sekolah. Waktu created_at/due_date/published_at/submitted_at adalah unix detik.',
+      counts,
+      ...readLegacyBankArchive(),
+    };
+    await setLegacyBankSetting(LEGACY_BANK_ARCHIVE_KEY, JSON.stringify({ exportedAt, counts }));
+    const filename = `arsip-bank-lama-webkelas-${jakartaTodayString()}.json`;
+    return new Response(JSON.stringify(archive, null, 2), {
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Cache-Control': 'private, no-store',
+      },
+    });
+  } catch (err: any) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
+app.post('/api/legacy-bank/retire', async (c) => {
+  try {
+    if (!requireLegacyBankAdmin(c)) return c.json({ error: 'Pensiun bank lama hanya untuk admin.' }, 403);
+    const counts = legacyBankCounts();
+    if (Object.values(counts).every((value) => value === null)) {
+      return c.json({ success: true, alreadyRetired: true, droppedTables: [], counts });
+    }
+    const body = await c.req.json().catch(() => ({}));
+    if (body.archiveSaved !== true || body.confirmText !== 'PENSIUNKAN') {
+      return c.json({ error: 'Pensiun ditolak: tegaskan arsip sudah disimpan dan ketik PENSIUNKAN sebagai konfirmasi.' }, 400);
+    }
+    const archiveRaw = await legacyBankSetting(LEGACY_BANK_ARCHIVE_KEY);
+    let archive: { exportedAt: string; counts: typeof counts } | null = null;
+    try { archive = archiveRaw ? JSON.parse(archiveRaw) : null; } catch { archive = null; }
+    if (!archive || JSON.stringify(archive.counts) !== JSON.stringify(counts)) {
+      return c.json({ error: 'Pensiun ditolak: ekspor arsip bank lama dulu (atau ekspor ulang, karena data berubah sesudah arsip terakhir), simpan berkasnya, lalu ulangi.' }, 409);
+    }
+    const droppedTables = dropLegacyBankTables();
+    await setLegacyBankSetting(LEGACY_BANK_RETIRED_KEY, new Date().toISOString());
+    return c.json({ success: true, alreadyRetired: false, droppedTables, counts });
+  } catch (err: any) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
 // Transition watchlist for the RUAS student sign-in: which active students
 // are not linked to a RUAS account yet, which ones still sign in through
 // the legacy local-password fallback, which verified RUAS accounts are
@@ -2635,18 +2656,17 @@ app.delete('/api/students/:id/permanent', async (c) => {
     const student = await db.select().from(users).where(and(eq(users.id, id), eq(users.role, 'student'))).limit(1);
     if (!student.length) return c.json({ error: 'Siswa tidak ditemukan.' }, 404);
 
-    const [officer, attendanceRecord, grade, behavior, achievement, submission] = await Promise.all([
+    const [officer, attendanceRecord, grade, behavior, achievement] = await Promise.all([
       db.select({ id: classOfficers.id }).from(classOfficers).where(eq(classOfficers.userId, id)).limit(1),
       db.select({ id: attendance.id }).from(attendance).where(eq(attendance.userId, id)).limit(1),
       db.select({ id: grades.id }).from(grades).where(eq(grades.userId, id)).limit(1),
       db.select({ id: behaviorRecords.id }).from(behaviorRecords).where(eq(behaviorRecords.studentId, id)).limit(1),
       db.select({ id: achievements.id }).from(achievements).where(eq(achievements.studentId, id)).limit(1),
-      db.select({ id: submissions.id }).from(submissions).where(eq(submissions.userId, id)).limit(1),
     ]);
 
     const relatedData = [
       officer.length && 'jabatan pengurus', attendanceRecord.length && 'presensi', grade.length && 'nilai',
-      behavior.length && 'catatan sikap', achievement.length && 'prestasi', submission.length && 'pengumpulan tugas',
+      behavior.length && 'catatan sikap', achievement.length && 'prestasi',
     ].filter(Boolean);
     if (relatedData.length) {
       return c.json({ error: `Siswa masih memiliki ${relatedData.join(', ')}. Gunakan status Nonaktif untuk menjaga riwayat.` }, 409);
@@ -4031,9 +4051,9 @@ app.get('/api/student-case-warnings', async (c) => {
     ]);
     const warnings: Array<{ id: string; studentId: string; studentName: string; classId: string; kind: string; priority: string; reason: string; value: number }> = [];
     // W4: Alfa warnings follow the SOP ladder (same queue as Hari Ini
-    // wali), replacing the old ">=3 Alfa this month" threshold. The dead
-    // assignment bank is no longer read for warnings (its retirement is
-    // X1); grade/behaviour warnings keep their existing thresholds.
+    // wali), replacing the old ">=3 Alfa this month" threshold. The
+    // legacy assignment bank was retired in X1 and is never read here;
+    // grade/behaviour warnings keep their existing thresholds.
     const byClass = new Map<number, typeof scopedStudents>();
     for (const student of scopedStudents) {
       const list = byClass.get(student.classId!) || [];
@@ -4461,6 +4481,15 @@ app.get('/api/grades', async (c) => {
     const classStudents = await db.select({ id: users.id }).from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
     const studentIds = classStudents.map((student) => student.id);
     let list = studentIds.length ? await db.select().from(grades).where(inArray(grades.userId, studentIds)) : [];
+    // X1: ?semester=2026/2027-Ganjil filters to that semester,
+    // ?semester=belum to legacy grades without a label. No parameter
+    // returns everything, so the default view never hides legacy grades.
+    const semesterFilter = c.req.query('semester');
+    if (semesterFilter === 'belum') list = list.filter((item) => !item.semester);
+    else if (semesterFilter) {
+      if (!isValidSemesterLabel(semesterFilter)) return c.json({ error: 'Label semester tidak valid. Contoh: 2026/2027-Ganjil.' }, 400);
+      list = list.filter((item) => item.semester === semesterFilter);
+    }
     if (authenticatedUser?.roles.includes('teacher') && !canManageClass(authenticatedUser)) {
       const assignmentsForTeacher = await db.select({ subjectId: teachingAssignments.subjectId }).from(teachingAssignments).where(and(eq(teachingAssignments.teacherId, authenticatedUser.id), eq(teachingAssignments.classId, classId)));
       const allowedSubjectIds = assignmentsForTeacher.map((item) => item.subjectId);
@@ -4479,6 +4508,12 @@ app.post('/api/grades', async (c) => {
   try {
     const body = await c.req.json();
     const { subject, type, name, scores } = body;
+    // X1: new grades are labelled with the running semester unless the
+    // manager explicitly picks another valid label.
+    const semester = body.semester === undefined || body.semester === null || body.semester === ''
+      ? currentSemesterLabel()
+      : body.semester;
+    if (!isValidSemesterLabel(semester)) return c.json({ error: 'Label semester tidak valid. Contoh: 2026/2027-Ganjil.' }, 400);
     const classId = Number(body.classId);
     if (!subject || !type || !name || !Array.isArray(scores) || !Number.isInteger(classId)) {
       return c.json({ error: 'Invalid payload parameters' }, 400);
@@ -4501,7 +4536,8 @@ app.post('/api/grades', async (c) => {
           eq(grades.userId, item.userId),
           eq(grades.subject, subject),
           eq(grades.type, type),
-          eq(grades.name, name)
+          eq(grades.name, name),
+          eq(grades.semester, semester)
         )
       ).limit(1);
 
@@ -4513,12 +4549,61 @@ app.post('/api/grades', async (c) => {
           subject,
           type,
           name,
-          score: item.score
+          score: item.score,
+          semester
         });
       }
     }
 
-    return c.json({ success: true });
+    return c.json({ success: true, semester });
+  } catch (err: any) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
+// X1: assign a semester label to legacy grades explicitly, either by row
+// ids or in bulk for one class (optionally one subject). Only rows that
+// are still unlabelled are touched unless relabel=true is sent, so an
+// accidental bulk assign cannot silently rewrite labelled history.
+app.post('/api/grades/assign-semester', async (c) => {
+  try {
+    const body = await c.req.json();
+    const semester = body.semester;
+    if (!isValidSemesterLabel(semester)) return c.json({ error: 'Label semester tidak valid. Contoh: 2026/2027-Ganjil.' }, 400);
+    const authenticatedUser = getAuthenticatedUser(c);
+    if (!authenticatedUser || !canManageClass(authenticatedUser)) return c.json({ error: 'Penetapan semester nilai hanya untuk wali kelas/admin.' }, 403);
+    const relabel = body.relabel === true;
+    const ids: number[] = Array.isArray(body.ids)
+      ? [...new Set<number>(body.ids.map((item: unknown) => Number(item)).filter((item: number) => Number.isInteger(item) && item > 0))]
+      : [];
+    let targets: Array<{ id: number; userId: number }> = [];
+    if (ids.length) {
+      targets = await db.select({ id: grades.id, userId: grades.userId }).from(grades)
+        .where(relabel ? inArray(grades.id, ids) : and(inArray(grades.id, ids), isNull(grades.semester)));
+      const ownerIds = [...new Set(targets.map((item) => item.userId))];
+      const owners = ownerIds.length ? await db.select({ id: users.id, classId: users.classId }).from(users).where(inArray(users.id, ownerIds)) : [];
+      for (const owner of owners) {
+        if (!owner.classId || !(await mayAccessClass(authenticatedUser, owner.classId))) {
+          return c.json({ error: 'Anda tidak memiliki akses ke kelas pemilik nilai ini.' }, 403);
+        }
+      }
+    } else {
+      const classId = Number(body.classId);
+      if (!Number.isInteger(classId) || classId <= 0) return c.json({ error: 'Kelas wajib dipilih untuk penetapan massal.' }, 400);
+      if (!(await mayAccessClass(authenticatedUser, classId))) return c.json({ error: 'Anda tidak memiliki akses ke kelas ini.' }, 403);
+      const classStudents = await db.select({ id: users.id }).from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
+      const studentIds = classStudents.map((student) => student.id);
+      if (!studentIds.length) return c.json({ success: true, updated: 0, semester });
+      const subject = typeof body.subject === 'string' && body.subject.trim() ? body.subject.trim() : null;
+      const conditions = [inArray(grades.userId, studentIds)];
+      if (!relabel) conditions.push(isNull(grades.semester));
+      if (subject) conditions.push(eq(grades.subject, subject));
+      targets = await db.select({ id: grades.id, userId: grades.userId }).from(grades).where(and(...conditions));
+    }
+    for (const target of targets) {
+      await db.update(grades).set({ semester }).where(eq(grades.id, target.id));
+    }
+    return c.json({ success: true, updated: targets.length, semester });
   } catch (err: any) {
     return c.json({ error: err.message }, 500);
   }
@@ -4535,6 +4620,10 @@ app.delete('/api/grades/assessment', async (c) => {
       return c.json({ error: 'Missing subject, type, or name parameters' }, 400);
     }
 
+    const semesterFilter = c.req.query('semester');
+    if (semesterFilter && semesterFilter !== 'belum' && !isValidSemesterLabel(semesterFilter)) {
+      return c.json({ error: 'Label semester tidak valid. Contoh: 2026/2027-Ganjil.' }, 400);
+    }
     const classStudents = await db.select({ id: users.id }).from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
     const studentIds = classStudents.map((student) => student.id);
     if (studentIds.length) await db.delete(grades).where(
@@ -4542,399 +4631,13 @@ app.delete('/api/grades/assessment', async (c) => {
         eq(grades.subject, subject),
         eq(grades.type, type),
         eq(grades.name, name),
-        inArray(grades.userId, studentIds)
+        inArray(grades.userId, studentIds),
+        ...(semesterFilter === 'belum' ? [isNull(grades.semester)] : semesterFilter ? [eq(grades.semester, semesterFilter)] : [])
       )
     );
 
     return c.json({ success: true });
   } catch (err: any) {
-    return c.json({ error: err.message }, 500);
-  }
-});
-
-// GET all assignments/materials
-app.get('/api/assignments', async (c) => {
-  try {
-    const authenticatedUser = getAuthenticatedUser(c);
-    if (!authenticatedUser) return c.json({ error: 'Silakan masuk terlebih dahulu.' }, 401);
-    const permittedClassIds = await accessibleClassIds(authenticatedUser);
-    const list = await db.select().from(assignments);
-    const targetMap = await getAssignmentTargetMap(list.map((item) => item.id));
-    const visibleItems = list.filter((item) => {
-      const targets = targetMap.get(item.id) || [];
-      return (authenticatedUser.role !== 'student' || item.status === 'published') && (permittedClassIds === null || targets.some((target) => permittedClassIds.includes(target.id)));
-    });
-    return c.json(visibleItems.map((item) => ({
-      ...item,
-      targetClassIds: (targetMap.get(item.id) || []).map((target) => target.id),
-      targetClasses: targetMap.get(item.id) || [],
-      fileName: assignmentFileName(item),
-      fileDownloadUrl: assignmentDownloadUrl(item.id, item.filePath),
-    })));
-  } catch (err: any) {
-    return c.json({ error: err.message }, 500);
-  }
-});
-
-// POST create assignment/material
-app.post('/api/assignments', async (c) => {
-  try {
-    const authenticatedUser = getAuthenticatedUser(c);
-    if (!authenticatedUser || !(authenticatedUser.roles.includes('teacher') || canManageClass(authenticatedUser))) {
-      return c.json({ error: 'Anda tidak memiliki hak untuk membagikan materi atau tugas.' }, 403);
-    }
-    const body = await c.req.json();
-    const { title, description, type, filePath, dueDate } = body;
-    const status: 'draft' | 'published' | 'archived' = ['draft', 'published', 'archived'].includes(body.status) ? body.status : 'published';
-    const targetClassIds = parseTargetClassIds(body.targetClassIds);
-    if (typeof title !== 'string' || !title.trim() || !['tugas', 'materi'].includes(type)) return c.json({ error: 'Judul dan tipe materi/tugas wajib diisi.' }, 400);
-    if (!await canManageAssignmentTargets(authenticatedUser, targetClassIds)) return c.json({ error: 'Pilih kelas tujuan yang berada dalam kewenangan Anda.' }, 403);
-    
-    const inserted = await db.insert(assignments).values({
-      title: title.trim(),
-      description: typeof description === 'string' ? description.trim() || null : null,
-      type,
-      status,
-      filePath: typeof filePath === 'string' ? filePath.trim() || null : null,
-      dueDate: type === 'tugas' && dueDate ? new Date(dueDate) : null,
-      publishedAt: status === 'published' ? new Date() : null,
-    }).returning();
-    if (!inserted[0]) return c.json({ error: 'Materi atau tugas gagal dibuat.' }, 500);
-    await db.insert(assignmentClasses).values(targetClassIds.map((classId) => ({ assignmentId: inserted[0].id, classId })));
-    return c.json((await serializeAssignments(inserted))[0]);
-  } catch (err: any) {
-    return c.json({ error: err.message }, 500);
-  }
-});
-
-// PUT update assignment/material and its target classes
-app.put('/api/assignments/:id', async (c) => {
-  try {
-    const id = Number(c.req.param('id'));
-    const authenticatedUser = getAuthenticatedUser(c);
-    if (!authenticatedUser || !(authenticatedUser.roles.includes('teacher') || canManageClass(authenticatedUser))) return c.json({ error: 'Anda tidak memiliki hak untuk mengubah materi atau tugas.' }, 403);
-    if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'ID materi atau tugas tidak valid.' }, 400);
-    const existing = await db.select().from(assignments).where(eq(assignments.id, id)).limit(1);
-    if (!existing[0]) return c.json({ error: 'Materi atau tugas tidak ditemukan.' }, 404);
-    const currentTargetRows = await db.select({ classId: assignmentClasses.classId }).from(assignmentClasses).where(eq(assignmentClasses.assignmentId, id));
-    if (!currentTargetRows.length || !await canManageAssignmentTargets(authenticatedUser, currentTargetRows.map((row) => row.classId))) return c.json({ error: 'Anda tidak memiliki akses ke kelas tujuan item ini.' }, 403);
-    const body = await c.req.json();
-    const targetClassIds = parseTargetClassIds(body.targetClassIds);
-    const status: 'draft' | 'published' | 'archived' = ['draft', 'published', 'archived'].includes(body.status) ? body.status : (existing[0].status as 'draft' | 'published' | 'archived');
-    if (typeof body.title !== 'string' || !body.title.trim() || !['tugas', 'materi'].includes(body.type)) return c.json({ error: 'Judul dan tipe materi/tugas wajib diisi.' }, 400);
-    if (!await canManageAssignmentTargets(authenticatedUser, targetClassIds)) return c.json({ error: 'Pilih kelas tujuan yang berada dalam kewenangan Anda.' }, 403);
-    await db.update(assignments).set({
-      title: body.title.trim(),
-      description: typeof body.description === 'string' ? body.description.trim() || null : null,
-      type: body.type,
-      status,
-      filePath: typeof body.filePath === 'string' ? body.filePath.trim() || null : null,
-      dueDate: body.type === 'tugas' && body.dueDate ? new Date(body.dueDate) : null,
-      publishedAt: status === 'published' ? (existing[0].publishedAt || new Date()) : null,
-    }).where(eq(assignments.id, id));
-    await db.delete(assignmentClasses).where(eq(assignmentClasses.assignmentId, id));
-    await db.insert(assignmentClasses).values(targetClassIds.map((classId) => ({ assignmentId: id, classId })));
-    const updated = await db.select().from(assignments).where(eq(assignments.id, id)).limit(1);
-    return c.json((await serializeAssignments(updated))[0]);
-  } catch (err: any) {
-    return c.json({ error: err.message }, 500);
-  }
-});
-
-// Upload a PDF supporting file for an assignment/material.
-app.post('/api/assignments/:id/file', async (c) => {
-  let uploadedReference: string | null = null;
-  try {
-    const id = Number(c.req.param('id'));
-    const authenticatedUser = getAuthenticatedUser(c);
-    if (!authenticatedUser || !(authenticatedUser.roles.includes('teacher') || canManageClass(authenticatedUser))) return c.json({ error: 'Anda tidak memiliki hak untuk mengunggah file materi.' }, 403);
-    const existing = await db.select().from(assignments).where(eq(assignments.id, id)).limit(1);
-    if (!existing[0]) return c.json({ error: 'Materi atau tugas tidak ditemukan.' }, 404);
-    const targetRows = await db.select({ classId: assignmentClasses.classId }).from(assignmentClasses).where(eq(assignmentClasses.assignmentId, id));
-    if (!targetRows.length || !(await canManageAssignmentTargets(authenticatedUser, targetRows.map((row) => row.classId)))) return c.json({ error: 'Anda tidak memiliki akses ke kelas tujuan item ini.' }, 403);
-    const { file, originalName } = await readPdfUpload((await c.req.raw.formData()).get('file'), 'pendukung');
-    const key = `assignments/${new Date().getFullYear()}/${id}/${crypto.randomUUID()}.pdf`;
-    uploadedReference = await uploadPdf(key, file, originalName);
-    await db.update(assignments).set({ filePath: uploadedReference, fileOriginalName: originalName, fileMimeType: 'application/pdf', fileSizeBytes: file.size }).where(eq(assignments.id, id));
-    if (existing[0].filePath && isRustFsReference(existing[0].filePath)) await deleteObject(existing[0].filePath).catch((error) => console.error('Error deleting replaced assignment file:', error));
-    uploadedReference = null;
-    const updated = await db.select().from(assignments).where(eq(assignments.id, id)).limit(1);
-    return c.json((await serializeAssignments(updated))[0]);
-  } catch (error: any) {
-    if (uploadedReference) await deleteObject(uploadedReference).catch((cleanupError) => console.error('Error cleaning assignment upload:', cleanupError));
-    const storageResponse = storageFailure(c, error);
-    if (storageResponse) return storageResponse;
-    return c.json({ error: error.message || 'File materi gagal diunggah.' }, 400);
-  }
-});
-
-// Download an authorized assignment/material file.
-app.get('/api/assignments/:id/file', async (c) => {
-  try {
-    const id = Number(c.req.param('id'));
-    const authenticatedUser = getAuthenticatedUser(c);
-    if (!authenticatedUser || !Number.isInteger(id) || id <= 0) return c.json({ error: 'File materi tidak ditemukan.' }, 404);
-    const assignment = await db.select().from(assignments).where(eq(assignments.id, id)).limit(1);
-    if (!assignment[0] || !assignment[0].filePath) return c.json({ error: 'File materi tidak ditemukan.' }, 404);
-    if (authenticatedUser.role === 'student' && assignment[0].status !== 'published') return c.json({ error: 'File materi tidak ditemukan.' }, 404);
-    const targetRows = await db.select({ classId: assignmentClasses.classId }).from(assignmentClasses).where(eq(assignmentClasses.assignmentId, id));
-    if (!targetRows.length || !(await Promise.all(targetRows.map((row) => mayAccessClass(authenticatedUser, row.classId)))).some(Boolean)) return c.json({ error: 'Anda tidak memiliki akses ke file ini.' }, 403);
-    if (!isRustFsReference(assignment[0].filePath)) return /^https?:\/\//i.test(assignment[0].filePath) ? c.redirect(assignment[0].filePath) : c.json({ error: 'File materi tidak tersedia.' }, 404);
-    const object = await readObject(assignment[0].filePath);
-    const body = new Uint8Array(object.body.byteLength);
-    body.set(object.body);
-    return new Response(body.buffer, { headers: { 'Content-Type': object.contentType, 'Content-Disposition': `inline; filename="${(assignment[0].fileOriginalName || 'materi.pdf').replace(/["\\\r\n]/g, '_')}"`, 'Cache-Control': 'private, no-store' } });
-  } catch (error: any) {
-    const storageResponse = storageFailure(c, error);
-    if (storageResponse) return storageResponse;
-    console.error('Error downloading assignment file:', error);
-    return c.json({ error: 'File materi tidak dapat diambil.' }, 404);
-  }
-});
-
-// DELETE assignment/material
-app.delete('/api/assignments/:id', async (c) => {
-  try {
-    const id = Number(c.req.param('id'));
-    const authenticatedUser = getAuthenticatedUser(c);
-    if (!authenticatedUser || !(authenticatedUser.roles.includes('teacher') || canManageClass(authenticatedUser))) return c.json({ error: 'Anda tidak memiliki hak untuk menghapus materi atau tugas.' }, 403);
-    if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'ID materi atau tugas tidak valid.' }, 400);
-    const targetRows = await db.select({ classId: assignmentClasses.classId }).from(assignmentClasses).where(eq(assignmentClasses.assignmentId, id));
-    if (!targetRows.length || !await canManageAssignmentTargets(authenticatedUser, targetRows.map((row) => row.classId))) return c.json({ error: 'Anda tidak memiliki akses ke kelas tujuan item ini.' }, 403);
-    const assignment = await db.select({ filePath: assignments.filePath }).from(assignments).where(eq(assignments.id, id)).limit(1);
-    // Delete associated submissions first
-    await db.delete(submissions).where(eq(submissions.assignmentId, id));
-    await db.delete(assignmentClasses).where(eq(assignmentClasses.assignmentId, id));
-    // Delete assignment
-    await db.delete(assignments).where(eq(assignments.id, id));
-    if (assignment[0]?.filePath && isRustFsReference(assignment[0].filePath)) await deleteObject(assignment[0].filePath).catch((error) => console.error('Error deleting assignment file:', error));
-    return c.json({ success: true });
-  } catch (err: any) {
-    return c.json({ error: err.message }, 500);
-  }
-});
-
-// GET submissions for an assignment
-app.get('/api/assignments/:id/submissions', async (c) => {
-  try {
-    const id = parseInt(c.req.param('id'));
-    const classId = Number(c.req.query('classId'));
-    const authenticatedUser = getAuthenticatedUser(c);
-    if (!Number.isInteger(classId) || classId <= 0) return c.json({ error: 'Kelas wajib dipilih.' }, 400);
-    if (!authenticatedUser || !(await mayAccessClass(authenticatedUser, classId))) return c.json({ error: 'Anda tidak memiliki akses ke kelas ini.' }, 403);
-    const target = await db.select({ id: assignmentClasses.id }).from(assignmentClasses).where(and(
-      eq(assignmentClasses.assignmentId, id),
-      eq(assignmentClasses.classId, classId),
-    )).limit(1);
-    if (!target[0]) return c.json({ error: 'Tugas tidak ditujukan ke kelas ini.' }, 403);
-    const assignment = await db.select({ dueDate: assignments.dueDate }).from(assignments).where(eq(assignments.id, id)).limit(1);
-
-    const allStudents = await db.select().from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
-    const allSubmissions = await db.select().from(submissions).where(eq(submissions.assignmentId, id));
-    
-    const result = allStudents.map(student => {
-      const sub = allSubmissions.find(s => s.userId === student.id);
-      return {
-        studentId: student.id,
-        studentName: student.name,
-        studentNisn: student.identifier,
-        hasSubmitted: !!sub && sub.filePath !== 'N/A',
-        submissionId: sub?.id ?? null,
-        filePath: sub?.filePath ?? null,
-        downloadUrl: submissionDownloadUrl(sub?.id, sub?.filePath),
-        originalName: submissionFileName(sub),
-        grade: sub?.grade ?? null,
-        submittedAt: sub?.submittedAt ?? null,
-        late: Boolean(sub?.submittedAt && assignment[0]?.dueDate && sub.submittedAt.getTime() > assignment[0].dueDate.getTime()),
-      };
-    });
-    
-    return c.json(result);
-  } catch (err: any) {
-    return c.json({ error: err.message }, 500);
-  }
-});
-
-// Download a submission through an authorized WebKelas session
-app.get('/api/submissions/:id/download', async (c) => {
-  try {
-    const id = Number(c.req.param('id'));
-    const authenticatedUser = getAuthenticatedUser(c);
-    if (!authenticatedUser || !Number.isInteger(id) || id <= 0) return c.json({ error: 'File pengumpulan tidak ditemukan.' }, 404);
-    const submission = await db.select().from(submissions).where(eq(submissions.id, id)).limit(1);
-    if (!submission[0]) return c.json({ error: 'File pengumpulan tidak ditemukan.' }, 404);
-    if (authenticatedUser.role === 'student') {
-      if (submission[0].userId !== authenticatedUser.id) return c.json({ error: 'Anda tidak memiliki akses ke file ini.' }, 403);
-    } else {
-      const targetRows = await db.select({ classId: assignmentClasses.classId }).from(assignmentClasses).where(eq(assignmentClasses.assignmentId, submission[0].assignmentId));
-      if (!targetRows.length || !(await Promise.all(targetRows.map((row) => mayAccessClass(authenticatedUser, row.classId)))).some(Boolean)) return c.json({ error: 'Anda tidak memiliki akses ke file ini.' }, 403);
-    }
-    if (!isRustFsReference(submission[0].filePath)) {
-      if (/^https?:\/\//i.test(submission[0].filePath)) return c.redirect(submission[0].filePath);
-      return c.json({ error: 'File pengumpulan tidak tersedia.' }, 404);
-    }
-    const object = await readObject(submission[0].filePath);
-    const responseBody = new Uint8Array(object.body.byteLength);
-    responseBody.set(object.body);
-    return new Response(responseBody.buffer, { headers: {
-      'Content-Type': object.contentType,
-      'Content-Disposition': `attachment; filename="${(submission[0].originalName || 'tugas.pdf').replace(/["\\\r\n]/g, '_')}"`,
-      'Cache-Control': 'private, no-store',
-    } });
-  } catch (err: any) {
-    console.error('Error downloading submission:', err);
-    return c.json({ error: 'File pengumpulan tidak dapat diambil.' }, 404);
-  }
-});
-
-// POST grade a student's assignment submission
-app.post('/api/assignments/:assignmentId/student/:studentId/grade', async (c) => {
-  try {
-    const assignmentId = parseInt(c.req.param('assignmentId'));
-    const studentId = parseInt(c.req.param('studentId'));
-    const authenticatedUser = getAuthenticatedUser(c);
-    const student = await db.select({ classId: users.classId }).from(users).where(eq(users.id, studentId)).limit(1);
-    const target = student[0]?.classId ? await db.select({ id: assignmentClasses.id }).from(assignmentClasses).where(and(
-      eq(assignmentClasses.assignmentId, assignmentId),
-      eq(assignmentClasses.classId, student[0].classId),
-    )).limit(1) : [];
-    if (!authenticatedUser || !student[0]?.classId || !target[0] || !(await mayAccessClass(authenticatedUser, student[0].classId))) return c.json({ error: 'Anda tidak memiliki akses untuk menilai siswa ini.' }, 403);
-    const body = await c.req.json();
-    const { grade } = body;
-    
-    const existing = await db.select().from(submissions).where(
-      and(
-        eq(submissions.assignmentId, assignmentId),
-        eq(submissions.userId, studentId)
-      )
-    ).limit(1);
-    
-    if (existing.length > 0) {
-      await db.update(submissions).set({ grade }).where(eq(submissions.id, existing[0].id));
-    } else {
-      await db.insert(submissions).values({
-        assignmentId,
-        userId: studentId,
-        filePath: 'N/A',
-        grade
-      });
-    }
-    return c.json({ success: true });
-  } catch (err: any) {
-    return c.json({ error: err.message }, 500);
-  }
-});
-
-// GET assignments & submission status for a student
-app.get('/api/student/:studentId/assignments', async (c) => {
-  try {
-    const studentId = parseInt(c.req.param('studentId'));
-    const authenticatedUser = getAuthenticatedUser(c);
-    if (!authenticatedUser || authenticatedUser.role !== 'student' || authenticatedUser.id !== studentId) return c.json({ error: 'Anda tidak memiliki akses ke data siswa ini.' }, 403);
-    const student = await db.select({ classId: users.classId }).from(users).where(eq(users.id, studentId)).limit(1);
-    if (!student[0]?.classId) return c.json({ error: 'Kelas siswa belum ditentukan.' }, 403);
-    const allAssignments = await db.select().from(assignments);
-    const targetMap = await getAssignmentTargetMap(allAssignments.map((item) => item.id));
-    const studentSubmissions = await db.select().from(submissions).where(eq(submissions.userId, studentId));
-    const visibleAssignments = allAssignments.filter((item) => item.status === 'published' && (targetMap.get(item.id) || []).some((target) => target.id === student[0].classId));
-    const result = visibleAssignments.map(item => {
-      const sub = studentSubmissions.find(s => s.assignmentId === item.id);
-      return {
-        ...item,
-        targetClassIds: (targetMap.get(item.id) || []).map((target) => target.id),
-        targetClasses: targetMap.get(item.id) || [],
-        fileName: assignmentFileName(item),
-        fileDownloadUrl: assignmentDownloadUrl(item.id, item.filePath),
-        submission: sub ? {
-          id: sub.id,
-          filePath: sub.filePath,
-          downloadUrl: submissionDownloadUrl(sub.id, sub.filePath),
-          originalName: submissionFileName(sub),
-          grade: sub.grade,
-          submittedAt: sub.submittedAt
-        } : null
-      };
-    });
-    
-    return c.json(result);
-  } catch (err: any) {
-    return c.json({ error: err.message }, 500);
-  }
-});
-
-// POST submit assignment by a student
-app.post('/api/student/:studentId/submissions', async (c) => {
-  let uploadedReference: string | null = null;
-  try {
-    const studentId = parseInt(c.req.param('studentId'));
-    const authenticatedUser = getAuthenticatedUser(c);
-    if (!authenticatedUser || authenticatedUser.role !== 'student' || authenticatedUser.id !== studentId) return c.json({ error: 'Anda tidak memiliki akses untuk mengumpulkan tugas ini.' }, 403);
-    const formData = await c.req.raw.formData();
-    const assignmentId = Number(formData.get('assignmentId'));
-    const uploadedFile = formData.get('file');
-    if (!Number.isInteger(assignmentId) || assignmentId <= 0 || !(uploadedFile instanceof File)) return c.json({ error: 'Pilih file PDF untuk dikumpulkan.' }, 400);
-    if (uploadedFile.size <= 0 || uploadedFile.size > MAX_SUBMISSION_FILE_SIZE) return c.json({ error: 'Ukuran PDF harus lebih dari 0 dan maksimal 10 MB.' }, 400);
-    const originalName = uploadedFile.name.trim().replace(/[\\/\r\n]/g, '_') || 'tugas.pdf';
-    if (!originalName.toLowerCase().endsWith('.pdf')) return c.json({ error: 'File tugas harus berformat PDF.' }, 400);
-    if (uploadedFile.type && !['application/pdf', 'application/octet-stream'].includes(uploadedFile.type)) return c.json({ error: 'Tipe file yang diizinkan hanya PDF.' }, 400);
-    const signature = new TextDecoder().decode(new Uint8Array(await uploadedFile.slice(0, 4).arrayBuffer()));
-    if (signature !== '%PDF') return c.json({ error: 'Isi file tidak dikenali sebagai PDF.' }, 400);
-
-    const student = await db.select({ classId: users.classId }).from(users).where(eq(users.id, studentId)).limit(1);
-    const assignment = await db.select({ title: assignments.title, type: assignments.type, status: assignments.status }).from(assignments).where(eq(assignments.id, assignmentId)).limit(1);
-    if (!assignment[0] || assignment[0].type !== 'tugas' || assignment[0].status !== 'published') return c.json({ error: 'Tugas tidak ditemukan.' }, 404);
-    if (!student[0]?.classId) return c.json({ error: 'Kelas siswa belum ditentukan.' }, 403);
-    const target = student[0]?.classId ? await db.select({ id: assignmentClasses.id }).from(assignmentClasses).where(and(
-      eq(assignmentClasses.assignmentId, assignmentId),
-      eq(assignmentClasses.classId, student[0].classId),
-    )).limit(1) : [];
-    if (!target[0]) return c.json({ error: 'Tugas tidak ditujukan ke kelas siswa ini.' }, 403);
-
-    const key = `submissions/${new Date().getFullYear()}/${student[0].classId}/${assignmentId}/${studentId}/${crypto.randomUUID()}.pdf`;
-    uploadedReference = await uploadPdf(key, uploadedFile, originalName);
-    const existing = await db.select().from(submissions).where(
-      and(
-        eq(submissions.assignmentId, assignmentId),
-        eq(submissions.userId, studentId)
-      )
-    ).limit(1);
-    
-    if (existing.length > 0) {
-      await db.update(submissions).set({ 
-        filePath: uploadedReference,
-        originalName,
-        mimeType: 'application/pdf',
-        sizeBytes: uploadedFile.size,
-        submittedAt: new Date()
-      }).where(eq(submissions.id, existing[0].id));
-    } else {
-      await db.insert(submissions).values({
-        assignmentId,
-        userId: studentId,
-        filePath: uploadedReference,
-        originalName,
-        mimeType: 'application/pdf',
-        sizeBytes: uploadedFile.size,
-        submittedAt: new Date()
-      });
-    }
-    if (existing[0]?.filePath && isRustFsReference(existing[0].filePath)) {
-      await deleteObject(existing[0].filePath).catch((error) => console.error('Error deleting replaced submission:', error));
-    }
-    uploadedReference = null;
-
-    const token = getCookie(c as any, 'webkelas_session');
-    const authSession = token ? activeSessions.get(token) : undefined;
-    if (authSession?.activitySessionId) {
-      const activitySession = await touchActivitySession(authSession.activitySessionId, studentId);
-      if (activitySession.active) await recordActivityEvent(authSession.activitySessionId, studentId, 'assignment_submitted', { page: 'assignments', resourceType: 'assignment', resourceId: assignmentId.toString(), resourceTitle: assignment[0].title });
-    }
-    
-    return c.json({ success: true });
-  } catch (err: any) {
-    if (uploadedReference) await deleteObject(uploadedReference).catch((cleanupError) => console.error('Error cleaning failed submission upload:', cleanupError));
-    const storageResponse = storageFailure(c, err);
-    if (storageResponse) return storageResponse;
     return c.json({ error: err.message }, 500);
   }
 });
@@ -5201,6 +4904,10 @@ app.delete('/api/achievements/:id', async (c) => {
 // produces new URLs and these files can be cached aggressively. Without
 // this they were served with only a short default max-age, so repeat
 // visits re-downloaded the ~678 KB JS bundle instead of reusing it.
+// Unknown API paths are a JSON 404, never the SPA shell (X1: retired
+// legacy-bank endpoints land here instead of pretending to exist).
+app.all('/api/*', (c) => c.json({ error: 'Endpoint tidak ditemukan.' }, 404));
+
 app.use('/assets/*', async (c, next) => {
   await next();
   c.header('Cache-Control', 'public, max-age=31536000, immutable');

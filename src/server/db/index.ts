@@ -62,40 +62,8 @@ sqlite.run(`
     created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
   );
 
-  CREATE TABLE IF NOT EXISTS assignments (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT NOT NULL,
-    description TEXT,
-    type TEXT NOT NULL DEFAULT 'tugas',
-    status TEXT NOT NULL DEFAULT 'published',
-    file_path TEXT,
-    file_original_name TEXT,
-    file_mime_type TEXT,
-    file_size_bytes INTEGER,
-    due_date INTEGER,
-    published_at INTEGER,
-    created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
-  );
 
-  CREATE TABLE IF NOT EXISTS assignment_classes (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    assignment_id INTEGER NOT NULL REFERENCES assignments(id),
-    class_id INTEGER NOT NULL REFERENCES classes(id),
-    created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-    UNIQUE(assignment_id, class_id)
-  );
 
-  CREATE TABLE IF NOT EXISTS submissions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    assignment_id INTEGER NOT NULL REFERENCES assignments(id),
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    file_path TEXT NOT NULL,
-    original_name TEXT,
-    mime_type TEXT,
-    size_bytes INTEGER,
-    grade INTEGER,
-    submitted_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
-  );
 
   CREATE TABLE IF NOT EXISTS announcements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -156,6 +124,7 @@ sqlite.run(`
     type TEXT NOT NULL,
     name TEXT NOT NULL,
     score INTEGER NOT NULL,
+    semester TEXT,
     created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
   );
 
@@ -411,6 +380,66 @@ function addColumnIfMissing(table: string, column: string, definition: string) {
   }
 }
 
+// X1: legacy bank (assignments / assignment_classes / submissions) raw
+// access. The tables may or may not exist depending on whether the
+// explicit retire action has run, so every access checks first.
+export const LEGACY_BANK_TABLES = ['assignments', 'assignment_classes', 'submissions'] as const;
+export type LegacyBankTable = typeof LEGACY_BANK_TABLES[number];
+
+export function legacyBankTableExists(table: LegacyBankTable): boolean {
+  const row = sqlite.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { name: string } | null;
+  return Boolean(row);
+}
+
+export function legacyBankCounts(): Record<LegacyBankTable, number | null> {
+  const counts = {} as Record<LegacyBankTable, number | null>;
+  for (const table of LEGACY_BANK_TABLES) {
+    counts[table] = legacyBankTableExists(table)
+      ? (sqlite.query(`SELECT COUNT(*) AS total FROM ${table}`).get() as { total: number }).total
+      : null;
+  }
+  return counts;
+}
+
+// Full archive rows for the export file. Timestamps stay as stored
+// (unix seconds); file columns keep their storage references so the
+// archive still points at the PDFs in object storage after retirement.
+export function readLegacyBankArchive() {
+  const assignments = legacyBankTableExists('assignments')
+    ? sqlite.query('SELECT * FROM assignments ORDER BY id').all() as Array<Record<string, unknown>>
+    : [];
+  const assignmentClasses = legacyBankTableExists('assignment_classes')
+    ? sqlite.query(`SELECT ac.id, ac.assignment_id, ac.class_id, c.name AS class_name, c.academic_year AS class_academic_year, ac.created_at
+        FROM assignment_classes ac LEFT JOIN classes c ON c.id = ac.class_id ORDER BY ac.id`).all() as Array<Record<string, unknown>>
+    : [];
+  const submissions = legacyBankTableExists('submissions')
+    ? sqlite.query(`SELECT s.*, u.name AS student_name, u.identifier AS student_identifier, u.class_id AS student_class_id, c.name AS student_class_name
+        FROM submissions s LEFT JOIN users u ON u.id = s.user_id LEFT JOIN classes c ON c.id = u.class_id ORDER BY s.id`).all() as Array<Record<string, unknown>>
+    : [];
+  return { assignments, assignmentClasses, submissions };
+}
+
+// Explicit retirement only: drops whichever bank tables still exist, in
+// foreign-key-safe order, inside one transaction. Never called at
+// startup or by any migration.
+export function dropLegacyBankTables(): LegacyBankTable[] {
+  const dropped: LegacyBankTable[] = [];
+  sqlite.run('BEGIN');
+  try {
+    for (const table of ['submissions', 'assignment_classes', 'assignments'] as const) {
+      if (legacyBankTableExists(table)) {
+        sqlite.run(`DROP TABLE ${table}`);
+        dropped.push(table);
+      }
+    }
+    sqlite.run('COMMIT');
+  } catch (error) {
+    sqlite.run('ROLLBACK');
+    throw error;
+  }
+  return dropped;
+}
+
 addColumnIfMissing('users', 'class_id', 'class_id INTEGER REFERENCES classes(id)');
 addColumnIfMissing('users', 'ruas_username', 'ruas_username TEXT');
 addColumnIfMissing('users', 'last_local_login_at', 'last_local_login_at TEXT');
@@ -434,14 +463,26 @@ addColumnIfMissing('behavior_records', 'recorded_by', 'recorded_by INTEGER REFER
 addColumnIfMissing('attendance', 'subject', 'subject TEXT');
 addColumnIfMissing('schedules', 'class_id', 'class_id INTEGER REFERENCES classes(id)');
 addColumnIfMissing('schedules', 'teacher_id', 'teacher_id INTEGER REFERENCES users(id)');
-addColumnIfMissing('submissions', 'original_name', 'original_name TEXT');
-addColumnIfMissing('submissions', 'mime_type', 'mime_type TEXT');
-addColumnIfMissing('submissions', 'size_bytes', 'size_bytes INTEGER');
-addColumnIfMissing('assignments', 'status', "status TEXT NOT NULL DEFAULT 'published'");
-addColumnIfMissing('assignments', 'file_original_name', 'file_original_name TEXT');
-addColumnIfMissing('assignments', 'file_mime_type', 'file_mime_type TEXT');
-addColumnIfMissing('assignments', 'file_size_bytes', 'file_size_bytes INTEGER');
-addColumnIfMissing('assignments', 'published_at', 'published_at INTEGER');
+// X1: nilai ber-semester. Additive only; legacy rows keep semester NULL
+// ("belum ber-semester") until a manager assigns them explicitly.
+addColumnIfMissing('grades', 'semester', 'semester TEXT');
+// X1: the legacy material/assignment bank tables are no longer created at
+// startup. Existing databases keep them until the explicit archive ->
+// retire action drops them; a fresh database starts already retired, and
+// a retired database never gets empty bank tables recreated. Column
+// top-ups therefore only run while the tables still exist.
+if (legacyBankTableExists('submissions')) {
+  addColumnIfMissing('submissions', 'original_name', 'original_name TEXT');
+  addColumnIfMissing('submissions', 'mime_type', 'mime_type TEXT');
+  addColumnIfMissing('submissions', 'size_bytes', 'size_bytes INTEGER');
+}
+if (legacyBankTableExists('assignments')) {
+  addColumnIfMissing('assignments', 'status', "status TEXT NOT NULL DEFAULT 'published'");
+  addColumnIfMissing('assignments', 'file_original_name', 'file_original_name TEXT');
+  addColumnIfMissing('assignments', 'file_mime_type', 'file_mime_type TEXT');
+  addColumnIfMissing('assignments', 'file_size_bytes', 'file_size_bytes INTEGER');
+  addColumnIfMissing('assignments', 'published_at', 'published_at INTEGER');
+}
 
 // W4: contact notes for the homeroom contact queue (additive table).
 sqlite.run(`
@@ -493,10 +534,12 @@ sqlite.run(`
 // Older installations created `assignments` before material types existed and
 // required a due date for every item. Rebuild only that legacy table so both
 // assignments and downloadable materials can be saved without losing rows.
-const assignmentColumns = sqlite.query("PRAGMA table_info('assignments')").all() as Array<{ name: string; notnull: number }>;
+const assignmentColumns = legacyBankTableExists('assignments')
+  ? sqlite.query("PRAGMA table_info('assignments')").all() as Array<{ name: string; notnull: number }>
+  : [];
 const assignmentHasType = assignmentColumns.some((column) => column.name === 'type');
 const legacyDueDate = assignmentColumns.find((column) => column.name === 'due_date')?.notnull === 1;
-if (!assignmentHasType || legacyDueDate) {
+if (assignmentColumns.length && (!assignmentHasType || legacyDueDate)) {
   sqlite.run('PRAGMA foreign_keys = OFF');
   sqlite.run('BEGIN');
   try {
@@ -542,7 +585,7 @@ if (!initialClass) {
 if (initialClass) {
   sqlite.query("UPDATE users SET class_id = ? WHERE role = 'student' AND class_id IS NULL").run(initialClass.id);
   sqlite.query('UPDATE schedules SET class_id = ? WHERE class_id IS NULL').run(initialClass.id);
-  sqlite.query(`
+  if (legacyBankTableExists('assignments') && legacyBankTableExists('assignment_classes')) sqlite.query(`
     INSERT OR IGNORE INTO assignment_classes (assignment_id, class_id)
     SELECT assignments.id, ?
     FROM assignments

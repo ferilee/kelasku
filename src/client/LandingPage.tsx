@@ -60,6 +60,11 @@ const LandingPage = ({
   // gallery is empty, neither the section nor its nav entries render, so
   // no link can point at a #galeri anchor that is not on the page.
   const showGallery = isLoading || galleryItems.length > 0;
+  // Foto bersama asli yang diberikan wali kelas, sudah dipotong 19:10
+  // (lantai kosong dikurangi, lebar kelompok dipertahankan), tanpa
+  // metadata, dan dikompres WebP 768/1200px. Hanya untuk kelas pada
+  // foto itu; kelas lain tetap memakai gambar hero dari datanya.
+  const useClassHeroPhoto = selectedClass?.trim().toUpperCase() === 'X TKJ A';
   const [showLoginModal, setShowLoginModal] = useState(false);
   useEffect(() => {
     if (autoOpenLogin) setShowLoginModal(true);
@@ -254,10 +259,23 @@ const LandingPage = ({
                 </div>
               </div>
               <div className="animate-in fade-in duration-1000">
-                {isLoading || !heroImage ? (
-                  <div aria-hidden="true" className="h-44 w-full animate-pulse rounded-[2rem] border border-white/30 bg-white/20 shadow-2xl sm:h-56 md:h-[360px]" />
+                {isLoading || (!useClassHeroPhoto && !heroImage) ? (
+                  <div aria-hidden="true" className="aspect-[19/10] w-full animate-pulse rounded-[2rem] border border-white/30 bg-white/20 shadow-2xl" />
+                ) : useClassHeroPhoto ? (
+                  <img
+                    src="/hero-x-tkj-a-1200.webp"
+                    srcSet="/hero-x-tkj-a-768.webp 768w, /hero-x-tkj-a-1200.webp 1200w"
+                    sizes="(max-width: 767px) calc(100vw - 3rem), 580px"
+                    width={1200}
+                    height={632}
+                    loading="eager"
+                    fetchPriority="high"
+                    decoding="async"
+                    alt="Foto bersama warga kelas X TKJ A bersama wali kelas"
+                    className="aspect-[19/10] w-full rounded-[2rem] border border-white/40 object-cover object-center shadow-2xl"
+                  />
                 ) : (
-                  <img src={heroImage} alt={heroImage === '/hero-default.svg' ? 'Ilustrasi suasana kelas digital' : `Suasana ${selectedClass}`} className="h-44 w-full rounded-[2rem] border border-white/40 object-cover shadow-2xl sm:h-56 md:h-[360px]" />
+                  <img src={heroImage} alt={heroImage === '/hero-default.svg' ? 'Ilustrasi suasana kelas digital' : `Suasana ${selectedClass}`} className="aspect-[19/10] w-full rounded-[2rem] border border-white/40 object-cover shadow-2xl" />
                 )}
               </div>
             </div>

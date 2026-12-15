@@ -59,6 +59,7 @@ export const KNOWN_TABS = [
   'workspace',
   'dashboard',
   'students',
+  'perkembangan',
   'attendance',
   'reports',
   'monitoring',
@@ -69,10 +70,17 @@ export const KNOWN_TABS = [
   'settings',
 ] as const;
 
+// W5: menu Mode Perwalian yang datar dan ramping — tujuh tujuan kerja,
+// bukan stepper lima langkah. Setiap fitur lama tetap punya rumah:
+// Hari Ini (Beranda/Ringkasan/Pengingat), Presensi (+ rekap pola alfa),
+// Siswa (daftar, Pantauan RUAS, Sikap, Prestasi), Perkembangan (satu
+// linimasa gabungan + Kasus Pembinaan), Kelas (jadwal dan konten publik),
+// Laporan (nilai rapor dan laporan), lalu Pengaturan Sistem sebagai
+// utilitas di luar menu utama.
 export const HOMEROOM_STEPS: WizardStep[] = [
   {
-    id: 'ringkasan',
-    label: 'Ringkasan Kelas',
+    id: 'hari-ini',
+    label: 'Hari Ini',
     description: 'Kondisi kelas dan pekerjaan berikutnya',
     subs: [
       { id: 'beranda', label: 'Hari Ini', target: { tab: 'workspace', workspaceView: 'overview' }, gate: 'always' },
@@ -81,52 +89,58 @@ export const HOMEROOM_STEPS: WizardStep[] = [
     ],
   },
   {
-    id: 'siswa',
-    label: 'Siswa & Akun',
-    description: 'Data siswa dan keterhubungan akun RUAS',
+    id: 'presensi',
+    label: 'Presensi',
+    description: 'Presensi harian, ibadah, dan rekap pola alfa',
     subs: [
-      { id: 'daftar', label: 'Daftar Siswa', target: { tab: 'students', studentView: 'roster' }, gate: 'always' },
-      { id: 'pantauan-ruas', label: 'Pantauan RUAS', target: { tab: 'students', studentView: 'roster' }, anchor: 'pantauan-login-ruas', gate: 'manageStudents' },
+      { id: 'presensi', label: 'Presensi', target: { tab: 'attendance' }, gate: 'admin' },
+      { id: 'rekap-pola', label: 'Rekap Pola Alfa', target: { tab: 'reports', reportCategory: 'attendance' }, gate: 'admin' },
     ],
   },
   {
-    id: 'perkembangan',
-    label: 'Presensi & Perkembangan',
-    description: 'Presensi harian, pembinaan, dan perkembangan belajar',
+    id: 'siswa',
+    label: 'Siswa',
+    description: 'Data siswa, akun RUAS, sikap, dan prestasi',
     subs: [
-      { id: 'presensi', label: 'Presensi', target: { tab: 'attendance' }, gate: 'admin' },
-      { id: 'perkembangan', label: 'Perkembangan Belajar', target: { tab: 'students', studentView: 'progress' }, gate: 'staff' },
-      { id: 'tindak-lanjut', label: 'Tindak Lanjut', target: { tab: 'students', studentView: 'followup' }, gate: 'staff' },
-      { id: 'kasus', label: 'Kasus Pembinaan', target: { tab: 'monitoring', monitoringSubTab: 'cases' }, gate: 'staffNotTeacher' },
-      { id: 'aktivitas', label: 'Aktivitas Belajar', target: { tab: 'monitoring', monitoringSubTab: 'activity' }, gate: 'staff' },
+      { id: 'daftar', label: 'Daftar Siswa', target: { tab: 'students', studentView: 'roster' }, gate: 'always' },
+      { id: 'pantauan-ruas', label: 'Pantauan RUAS', target: { tab: 'students', studentView: 'roster' }, anchor: 'pantauan-login-ruas', gate: 'manageStudents' },
       { id: 'sikap', label: 'Sikap', target: { tab: 'behavior', behaviorSubTab: 'sikap' }, gate: 'admin' },
       { id: 'prestasi', label: 'Prestasi', target: { tab: 'behavior', behaviorSubTab: 'prestasi' }, gate: 'admin' },
     ],
   },
   {
-    id: 'nilai',
-    label: 'Nilai & Laporan',
+    id: 'perkembangan',
+    label: 'Perkembangan',
+    description: 'Satu linimasa perkembangan per siswa dan kasus pembinaan',
+    subs: [
+      { id: 'perkembangan', label: 'Perkembangan', target: { tab: 'perkembangan' }, gate: 'staff' },
+      { id: 'kasus', label: 'Kasus Pembinaan', target: { tab: 'monitoring', monitoringSubTab: 'cases' }, gate: 'staffNotTeacher' },
+    ],
+  },
+  {
+    id: 'kelas',
+    label: 'Kelas',
+    description: 'Jadwal, pengumuman, dan konten halaman publik',
+    subs: [
+      { id: 'jadwal', label: 'Jadwal & Kalender Kelas', target: { tab: 'academic', academicSubTab: 'schedule' }, gate: 'admin' },
+      { id: 'pengumuman', label: 'Pengumuman', target: { tab: 'settings', settingsView: 'landing' }, anchor: 'settings-announcements', gate: 'admin' },
+      { id: 'agenda', label: 'Agenda', target: { tab: 'settings', settingsView: 'landing' }, anchor: 'settings-agenda', gate: 'admin' },
+      { id: 'pengurus', label: 'Pengurus Kelas', target: { tab: 'settings', settingsView: 'officers' }, gate: 'admin' },
+      { id: 'galeri', label: 'Galeri', target: { tab: 'settings', settingsView: 'gallery' }, gate: 'admin' },
+      { id: 'profil', label: 'Profil Kelas', target: { tab: 'settings', settingsView: 'profile' }, gate: 'admin' },
+      { id: 'konten', label: 'Konten Utama', target: { tab: 'settings', settingsView: 'landing' }, anchor: 'settings-hero', gate: 'admin' },
+      { id: 'pengaturan', label: 'Aksi Cepat', target: { tab: 'settings', settingsView: 'overview' }, gate: 'admin' },
+    ],
+  },
+  {
+    id: 'laporan',
+    label: 'Laporan',
     description: 'Rekap nilai rapor dan laporan kelas',
     subs: [
       { id: 'rekap-rapor', label: 'Rekap Nilai Rapor', target: { tab: 'academic', academicSubTab: 'grades' }, gate: 'always' },
       { id: 'laporan-presensi', label: 'Laporan Presensi', target: { tab: 'reports', reportCategory: 'attendance' }, gate: 'admin' },
       { id: 'laporan-nilai', label: 'Laporan Nilai', target: { tab: 'reports', reportCategory: 'grades' }, gate: 'admin' },
       { id: 'laporan-sikap', label: 'Laporan Sikap', target: { tab: 'reports', reportCategory: 'behavior' }, gate: 'admin' },
-    ],
-  },
-  {
-    id: 'publik',
-    label: 'Halaman Publik & Pengaturan Kelas',
-    description: 'Profil, jadwal, pengumuman, dan konten halaman publik',
-    subs: [
-      { id: 'pengaturan', label: 'Aksi Cepat', target: { tab: 'settings', settingsView: 'overview' }, gate: 'admin' },
-      { id: 'profil', label: 'Profil Kelas', target: { tab: 'settings', settingsView: 'profile' }, gate: 'admin' },
-      { id: 'jadwal', label: 'Jadwal & Kalender Kelas', target: { tab: 'academic', academicSubTab: 'schedule' }, gate: 'admin' },
-      { id: 'pengumuman', label: 'Pengumuman', target: { tab: 'settings', settingsView: 'landing' }, anchor: 'settings-announcements', gate: 'admin' },
-      { id: 'konten', label: 'Konten Utama', target: { tab: 'settings', settingsView: 'landing' }, anchor: 'settings-hero', gate: 'admin' },
-      { id: 'agenda', label: 'Agenda', target: { tab: 'settings', settingsView: 'landing' }, anchor: 'settings-agenda', gate: 'admin' },
-      { id: 'pengurus', label: 'Pengurus Kelas', target: { tab: 'settings', settingsView: 'officers' }, gate: 'admin' },
-      { id: 'galeri', label: 'Galeri', target: { tab: 'settings', settingsView: 'gallery' }, gate: 'admin' },
     ],
   },
 ];
@@ -246,43 +260,47 @@ export function deriveWizardPosition(mode: WizardMode, nav: WizardNavState): Wiz
   }
   switch (nav.tab) {
     case 'workspace':
-      if (nav.workspaceView === 'reminders') return { area: 'wizard', stepId: 'ringkasan', subId: 'pengingat' };
-      if (nav.workspaceView === 'schedule') return { area: 'wizard', stepId: 'publik', subId: 'jadwal' };
-      // Tampilan jurnal pada Mode Perwalian adalah pantauan dari Beranda;
+      if (nav.workspaceView === 'reminders') return { area: 'wizard', stepId: 'hari-ini', subId: 'pengingat' };
+      if (nav.workspaceView === 'schedule') return { area: 'wizard', stepId: 'kelas', subId: 'jadwal' };
+      // Tampilan jurnal pada Mode Perwalian adalah pantauan dari Hari Ini;
       // pekerjaan jurnalnya sendiri berada pada shell Pengajar.
-      return { area: 'wizard', stepId: 'ringkasan', subId: 'beranda' };
+      return { area: 'wizard', stepId: 'hari-ini', subId: 'beranda' };
     case 'dashboard':
-      return { area: 'wizard', stepId: 'ringkasan', subId: 'ringkasan' };
+      return { area: 'wizard', stepId: 'hari-ini', subId: 'ringkasan' };
     case 'students':
-      if (nav.studentView === 'progress') return { area: 'wizard', stepId: 'perkembangan', subId: 'perkembangan' };
-      if (nav.studentView === 'followup') return { area: 'wizard', stepId: 'perkembangan', subId: 'tindak-lanjut' };
+      // Pintu lama Perkembangan Belajar/Tindak Lanjut kini membuka satu
+      // Perkembangan; Dashboard mengalihkan tabnya, posisi menu mengikuti.
+      if (nav.studentView === 'progress' || nav.studentView === 'followup') return { area: 'wizard', stepId: 'perkembangan', subId: 'perkembangan' };
       return { area: 'wizard', stepId: 'siswa', subId: 'daftar' };
+    case 'perkembangan':
+      return { area: 'wizard', stepId: 'perkembangan', subId: 'perkembangan' };
     case 'attendance':
-      return { area: 'wizard', stepId: 'perkembangan', subId: 'presensi' };
+      return { area: 'wizard', stepId: 'presensi', subId: 'presensi' };
     case 'monitoring':
+      // Aktivitas Belajar lama kini terbaca di linimasa Perkembangan.
       return nav.monitoringSubTab === 'activity'
-        ? { area: 'wizard', stepId: 'perkembangan', subId: 'aktivitas' }
+        ? { area: 'wizard', stepId: 'perkembangan', subId: 'perkembangan' }
         : { area: 'wizard', stepId: 'perkembangan', subId: 'kasus' };
     case 'behavior':
       return nav.behaviorSubTab === 'prestasi'
-        ? { area: 'wizard', stepId: 'perkembangan', subId: 'prestasi' }
-        : { area: 'wizard', stepId: 'perkembangan', subId: 'sikap' };
+        ? { area: 'wizard', stepId: 'siswa', subId: 'prestasi' }
+        : { area: 'wizard', stepId: 'siswa', subId: 'sikap' };
     case 'academic':
       return nav.academicSubTab === 'schedule'
-        ? { area: 'wizard', stepId: 'publik', subId: 'jadwal' }
-        : { area: 'wizard', stepId: 'nilai', subId: 'rekap-rapor' };
+        ? { area: 'wizard', stepId: 'kelas', subId: 'jadwal' }
+        : { area: 'wizard', stepId: 'laporan', subId: 'rekap-rapor' };
     case 'reports':
-      if (nav.reportCategory === 'grades') return { area: 'wizard', stepId: 'nilai', subId: 'laporan-nilai' };
-      if (nav.reportCategory === 'behavior') return { area: 'wizard', stepId: 'nilai', subId: 'laporan-sikap' };
-      return { area: 'wizard', stepId: 'nilai', subId: 'laporan-presensi' };
+      if (nav.reportCategory === 'grades') return { area: 'wizard', stepId: 'laporan', subId: 'laporan-nilai' };
+      if (nav.reportCategory === 'behavior') return { area: 'wizard', stepId: 'laporan', subId: 'laporan-sikap' };
+      return { area: 'wizard', stepId: 'laporan', subId: 'laporan-presensi' };
     case 'settings':
-      if (nav.settingsView === 'profile') return { area: 'wizard', stepId: 'publik', subId: 'profil' };
-      if (nav.settingsView === 'gallery') return { area: 'wizard', stepId: 'publik', subId: 'galeri' };
-      if (nav.settingsView === 'officers') return { area: 'wizard', stepId: 'publik', subId: 'pengurus' };
-      if (nav.settingsView === 'landing') return { area: 'wizard', stepId: 'publik', subId: 'konten' };
-      return { area: 'wizard', stepId: 'publik', subId: 'pengaturan' };
+      if (nav.settingsView === 'profile') return { area: 'wizard', stepId: 'kelas', subId: 'profil' };
+      if (nav.settingsView === 'gallery') return { area: 'wizard', stepId: 'kelas', subId: 'galeri' };
+      if (nav.settingsView === 'officers') return { area: 'wizard', stepId: 'kelas', subId: 'pengurus' };
+      if (nav.settingsView === 'landing') return { area: 'wizard', stepId: 'kelas', subId: 'konten' };
+      return { area: 'wizard', stepId: 'kelas', subId: 'pengaturan' };
     default:
-      return { area: 'wizard', stepId: 'ringkasan', subId: null };
+      return { area: 'wizard', stepId: 'hari-ini', subId: null };
   }
 }
 
@@ -307,6 +325,29 @@ export function parseWizardLocation(search: string): { mode?: WizardMode; nav: W
     const konteks = TEACHING_STEPS.find((item) => item.id === 'konteks');
     const sub = findWizardSub(konteks, 'jadwal-kelas');
     if (konteks && sub) return { mode: 'teaching', nav: { ...sub.target }, stepId: konteks.id, subId: sub.id };
+  }
+  // Alias posisi Mode Perwalian lama (stepper lima langkah sebelum W5):
+  // URL tersimpan diterjemahkan ke menu datar baru agar tidak ada tautan
+  // lama yang mati. Sub yang tidak disebut mempertahankan id-nya.
+  const homeroomAlias: Record<string, Record<string, [string, string]>> = {
+    ringkasan: { beranda: ['hari-ini', 'beranda'], ringkasan: ['hari-ini', 'ringkasan'], pengingat: ['hari-ini', 'pengingat'] },
+    perkembangan: {
+      presensi: ['presensi', 'presensi'],
+      perkembangan: ['perkembangan', 'perkembangan'],
+      'tindak-lanjut': ['perkembangan', 'perkembangan'],
+      aktivitas: ['perkembangan', 'perkembangan'],
+      kasus: ['perkembangan', 'kasus'],
+      sikap: ['siswa', 'sikap'],
+      prestasi: ['siswa', 'prestasi'],
+    },
+    nilai: { 'rekap-rapor': ['laporan', 'rekap-rapor'], 'laporan-presensi': ['laporan', 'laporan-presensi'], 'laporan-nilai': ['laporan', 'laporan-nilai'], 'laporan-sikap': ['laporan', 'laporan-sikap'] },
+    publik: { pengaturan: ['kelas', 'pengaturan'], profil: ['kelas', 'profil'], jadwal: ['kelas', 'jadwal'], pengumuman: ['kelas', 'pengumuman'], konten: ['kelas', 'konten'], agenda: ['kelas', 'agenda'], pengurus: ['kelas', 'pengurus'], galeri: ['kelas', 'galeri'] },
+  };
+  const aliasTarget = homeroomAlias[stepId]?.[subId || ''];
+  if (aliasTarget) {
+    const step = HOMEROOM_STEPS.find((item) => item.id === aliasTarget[0]);
+    const sub = findWizardSub(step, aliasTarget[1]);
+    if (step && sub) return { mode: 'homeroom', nav: { ...sub.target }, stepId: step.id, subId: sub.id };
   }
   const modes: WizardMode[] = ['homeroom', 'teaching'];
   for (const mode of modes) {

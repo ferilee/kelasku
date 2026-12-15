@@ -445,6 +445,19 @@ sqlite.run(`
     recorded_by INTEGER NOT NULL REFERENCES users(id),
     created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
   );
+
+  CREATE TABLE IF NOT EXISTS student_development_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL REFERENCES users(id),
+    class_id INTEGER NOT NULL REFERENCES classes(id),
+    kind TEXT NOT NULL DEFAULT 'catatan',
+    date TEXT NOT NULL,
+    body TEXT NOT NULL,
+    follow_up TEXT,
+    follow_up_date TEXT,
+    recorded_by INTEGER NOT NULL REFERENCES users(id),
+    created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+  );
 `);
 
 // Link legacy schedules to a teacher account when the old free-text name is

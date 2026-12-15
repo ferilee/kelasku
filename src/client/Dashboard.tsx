@@ -9,6 +9,7 @@ import { UTILITY_STEP, KNOWN_TABS, deriveWizardPosition, findWizardStep, findWiz
 import { DEFAULT_TEACHING_LOCATION, laporanCategoryParam, resolveTeachingLocationFromSearch, type KelasSayaSection, type TeachingJadwalView, type TeachingLaporanCategory, type TeachingLocation, type TeachingView } from './teachingNav';
 import { formatJakartaDateLong, getJakartaDateValue, getJakartaNow, jakartaGreeting } from './scheduleTime';
 import HomeroomToday from './HomeroomToday';
+import StudentDevelopment from './StudentDevelopment';
 
 const BEHAVIOR_DESCRIPTION_EXAMPLES: Record<'positif' | 'negatif', Record<string, string[]>> = {
   positif: {
@@ -2530,7 +2531,6 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
   const showUtilityStep = userRole === 'admin' && visibleUtilityStep.subs.length > 0;
   const activeWizardStep = wizardPosition.area === 'utility' ? visibleUtilityStep : visibleWizardSteps.find((step) => step.id === wizardPosition.stepId) ?? visibleWizardSteps[0];
   const activeWizardSub = findWizardSub(activeWizardStep, wizardPosition.subId);
-  const activeWizardStepIndex = wizardPosition.area === 'utility' ? -1 : visibleWizardSteps.findIndex((step) => step.id === activeWizardStep?.id);
   const [visitedWizardSteps, setVisitedWizardSteps] = useState<ReadonlySet<string>>(() => new Set([wizardPosition.stepId]));
   useEffect(() => {
     setVisitedWizardSteps((previous) => {
@@ -2575,6 +2575,21 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
     else params.delete('sub');
     window.history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`);
   }, [workspaceMode, activeTab, teachingView, jadwalView, laporanCategory, kelasSection, wizardPosition.area, wizardPosition.stepId, wizardPosition.subId]);
+  // W5: pintu lama Perkembangan Belajar/Tindak Lanjut/Aktivitas Belajar pada
+  // Mode Perwalian membuka satu Perkembangan. Pengalihan ini menampung URL
+  // lama maupun tautan internal lama; Mode Pengajar tidak disentuh.
+  useEffect(() => {
+    if (workspaceMode !== 'homeroom') return;
+    if ((activeTab === 'students' && studentView !== 'roster') || (activeTab === 'monitoring' && monitoringSubTab === 'activity')) {
+      setActiveTab('perkembangan');
+    }
+  }, [workspaceMode, activeTab, studentView, monitoringSubTab]);
+  useEffect(() => {
+    if (workspaceMode === 'teaching' && activeTab === 'perkembangan') {
+      setStudentView('progress');
+      setActiveTab('students');
+    }
+  }, [workspaceMode, activeTab]);
   const [legacyTabNotice, setLegacyTabNotice] = useState(false);
   useEffect(() => {
     if (!(KNOWN_TABS as readonly string[]).includes(activeTab)) {
@@ -2683,8 +2698,8 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
     { label: 'Kelas mempunyai siswa aktif', stepId: 'siswa', subId: 'daftar' },
     { label: 'Semua siswa aktif terhubung ke RUAS', stepId: 'siswa', subId: 'pantauan-ruas' },
     { label: 'Tidak ada percobaan RUAS yang menunggu dihubungkan', stepId: 'siswa', subId: 'pantauan-ruas' },
-    { label: 'Profil kelas terisi: nama kelas dan tahun ajaran', stepId: 'publik', subId: 'profil' },
-    { label: 'Minimal satu jadwal pelajaran tersimpan', stepId: 'publik', subId: 'jadwal' },
+    { label: 'Profil kelas terisi: nama kelas dan tahun ajaran', stepId: 'kelas', subId: 'profil' },
+    { label: 'Minimal satu jadwal pelajaran tersimpan', stepId: 'kelas', subId: 'jadwal' },
   ];
   // Gerbang tampilan gabungan untuk subpohon JSX lama. Bentuk gabungan
   // (bukan alias perbandingan tunggal atas workspaceMode) dipakai agar
@@ -2700,16 +2715,24 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
     : teachingView === 'jadwal' ? 'Jadwal'
     : teachingView === 'kelas-saya' ? 'Kelas Saya'
     : 'Laporan';
+  const homeroomMenuIcons: Record<string, typeof LayoutDashboard> = {
+    'hari-ini': LayoutDashboard,
+    presensi: CheckSquare,
+    siswa: Users,
+    perkembangan: Activity,
+    kelas: CalendarDays,
+    laporan: FileText,
+  };
   const mobileShortcutItems = workspaceMode === 'teaching' ? [
     { key: 'ringkasan', label: 'Ringkasan', icon: LayoutDashboard, isActive: wizardPosition.stepId === 'konteks', action: () => goToWizardTarget('konteks', 'beranda') },
     { key: 'siswa', label: 'Siswa', icon: Users, isActive: wizardPosition.stepId === 'kelas' && wizardPosition.subId === 'siswa', action: () => goToWizardTarget('kelas', 'siswa') },
     { key: 'presensi', label: 'Presensi Mapel', icon: CheckSquare, isActive: wizardPosition.stepId === 'kelas' && wizardPosition.subId === 'presensi-mapel', action: () => goToWizardTarget('kelas', 'presensi-mapel') },
     { key: 'akademik', label: 'Jembatan SIMAK', icon: BookOpen, isActive: wizardPosition.stepId === 'kelas' && wizardPosition.subId === 'simak', action: () => goToWizardTarget('kelas', 'simak') },
   ] : [
-    { key: 'ringkasan', label: 'Ringkasan', icon: LayoutDashboard, isActive: wizardPosition.stepId === 'ringkasan', action: () => goToWizardTarget('ringkasan', 'beranda') },
+    { key: 'hari-ini', label: 'Hari Ini', icon: LayoutDashboard, isActive: wizardPosition.stepId === 'hari-ini', action: () => goToWizardTarget('hari-ini', 'beranda') },
+    { key: 'presensi', label: 'Presensi', icon: CheckSquare, isActive: wizardPosition.stepId === 'presensi', action: () => goToWizardTarget('presensi', 'presensi') },
     { key: 'siswa', label: 'Siswa', icon: Users, isActive: wizardPosition.stepId === 'siswa', action: () => goToWizardTarget('siswa', 'daftar') },
-    { key: 'presensi', label: 'Presensi', icon: CheckSquare, isActive: wizardPosition.stepId === 'perkembangan', action: () => goToWizardTarget('perkembangan', userRole === 'admin' ? 'presensi' : 'perkembangan') },
-    { key: 'nilai', label: 'Nilai', icon: Award, isActive: wizardPosition.stepId === 'nilai', action: () => goToWizardTarget('nilai', 'rekap-rapor') },
+    { key: 'perkembangan', label: 'Perkembangan', icon: Activity, isActive: wizardPosition.stepId === 'perkembangan', action: () => goToWizardTarget('perkembangan', 'perkembangan') },
   ];
   // Daftar sesi hari ini versi lama (currentTeachingDay, tanggal lokal
   // perangkat) dan "sesi berikutnya" lama (urut jam saja) sengaja dihapus:
@@ -2755,7 +2778,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                   <p className="text-xs font-bold uppercase tracking-wide text-violet-700 dark:text-violet-300">Tindak lanjut belajar</p>
                   {learningInterventionReminders.map((reminder) => <article key={reminder.id} className="flex flex-col gap-3 rounded-xl border border-violet-200 bg-white p-4 dark:border-violet-900/50 dark:bg-slate-800 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0"><p className="font-bold text-slate-800 dark:text-slate-100">{reminder.title}</p><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{reminder.subject} · {reminder.topic} · Rencana {reminder.scheduledDate}</p></div>
-                    <button type="button" onClick={() => { setLearningSummarySubject(reminder.subject); setLearningSummaryTopic(reminder.topic); setStudentView('followup'); setActiveTab('students'); if (workspaceMode === 'teaching') { setTeachingView('kelas-saya'); setKelasSection('tindak-lanjut'); } }} className="w-full rounded-lg bg-violet-600 px-3 py-2 text-xs font-bold text-white hover:bg-violet-700 sm:w-auto">Buka tindak lanjut</button>
+                    <button type="button" onClick={() => { setLearningSummarySubject(reminder.subject); setLearningSummaryTopic(reminder.topic); if (workspaceMode === 'teaching') { setStudentView('followup'); setActiveTab('students'); setTeachingView('kelas-saya'); setKelasSection('tindak-lanjut'); } else { setActiveTab('perkembangan'); } }} className="w-full rounded-lg bg-violet-600 px-3 py-2 text-xs font-bold text-white hover:bg-violet-700 sm:w-auto">Buka tindak lanjut</button>
                   </article>)}
                 </div>}
                 {workspaceMode === 'teaching' && scheduleChangeRequests.length > 0 && <div className="mt-4 space-y-2 border-t border-amber-200 pt-4 dark:border-amber-900/50">
@@ -2981,7 +3004,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
             <button type="button" onClick={() => changeWorkspaceMode('teaching')} className={`flex-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${workspaceMode === 'teaching' ? 'bg-white text-blue-700 shadow-sm dark:bg-slate-800 dark:text-blue-300' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'}`}>Pengajar</button>
           </div>}
         </div>
-        <nav className="flex-1 overflow-y-auto p-4" aria-label={workspaceMode === 'teaching' ? 'Navigasi Mode Pengajar' : 'Langkah Mode Perwalian'}>
+        <nav className="flex-1 overflow-y-auto p-4" aria-label={workspaceMode === 'teaching' ? 'Navigasi Mode Pengajar' : 'Navigasi Mode Perwalian'}>
           {workspaceMode === 'teaching' ? (<>
             <div className="space-y-1.5">
               {([
@@ -3014,18 +3037,18 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
             </>}
           </>) : (<>
           <ol className="space-y-1.5">
-            {visibleWizardSteps.map((step, index) => {
+            {visibleWizardSteps.map((step) => {
               const isActive = wizardPosition.area === 'wizard' && wizardPosition.stepId === step.id;
-              const isVisited = visitedWizardSteps.has(step.id);
+              const StepIcon = homeroomMenuIcons[step.id] || LayoutDashboard;
               return (
                 <li key={step.id}>
                   <button
                     type="button"
                     onClick={() => goToWizardStep(step)}
-                    aria-current={isActive ? 'step' : undefined}
+                    aria-current={isActive ? 'page' : undefined}
                     className={`w-full flex items-start gap-3 px-3 py-2.5 rounded-xl text-left transition-all duration-200 ${isActive ? 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700/60'}`}
                   >
-                    <span className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-black ${isActive ? 'bg-blue-600 text-white' : isVisited ? 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-200' : 'border border-slate-300 text-slate-400 dark:border-slate-600'}`}>{index + 1}</span>
+                    <span className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${isActive ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-300'}`}><StepIcon className="h-3.5 w-3.5" aria-hidden="true" /></span>
                     <span className="min-w-0">
                       <span className="block truncate text-sm font-bold">{step.label}</span>
                       <span className="block truncate text-[11px] font-medium text-slate-400 dark:text-slate-500">{step.description}</span>
@@ -3081,7 +3104,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
               {showAttendanceReminders && <div className="absolute right-0 top-12 w-[min(23rem,calc(100vw-2rem))] rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-800">
                 <div className="flex items-start justify-between gap-3"><div><h3 className="font-bold text-slate-800 dark:text-slate-100">Pengingat</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Presensi dan tindak lanjut pembelajaran yang perlu diperhatikan.</p></div><button type="button" onClick={() => setShowAttendanceReminders(false)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700" aria-label="Tutup pengingat"><X className="h-4 w-4" /></button></div>
                 {attendanceReminders.length ? <div className="mt-3 max-h-[min(26rem,60vh)] space-y-2 overflow-y-auto">{attendanceReminders.map((reminder) => <div key={reminder.id} className="rounded-xl border border-amber-100 bg-amber-50/70 p-3 dark:border-amber-900/50 dark:bg-amber-950/20"><div className="flex items-start gap-2"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-300" /><div className="min-w-0 flex-1"><p className="font-bold text-sm text-slate-800 dark:text-slate-100">{reminder.subject}</p><p className="text-xs text-slate-600 dark:text-slate-300">{reminder.className} · {reminder.day}, {reminder.date}</p><p className="text-xs text-slate-500 dark:text-slate-400">{reminder.timeStart}–{reminder.timeEnd} · {reminder.recordedCount}/{reminder.studentCount} siswa</p><div className="mt-2 flex flex-wrap gap-2"><button type="button" onClick={() => openAttendanceReminder(reminder)} className="rounded-lg bg-violet-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-violet-700">Isi Presensi</button><button type="button" onClick={() => { setSelectedReminder(reminder); setReminderReason(''); setShowAttendanceReminders(false); }} className="rounded-lg border border-amber-200 px-2.5 py-1.5 text-xs font-bold text-amber-700 hover:bg-amber-100 dark:border-amber-800 dark:text-amber-300 dark:hover:bg-amber-950/50">Tidak ada pertemuan</button></div></div></div></div>)}</div> : <p className="mt-4 rounded-xl bg-emerald-50 p-3 text-center text-xs font-semibold text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300">Semua presensi mapel sudah lengkap.</p>}
-                {learningInterventionReminders.length > 0 && <div className="mt-3 space-y-2 border-t border-slate-100 pt-3 dark:border-slate-700">{learningInterventionReminders.map((reminder) => <div key={reminder.id} className="rounded-xl border border-violet-100 bg-violet-50/70 p-3 dark:border-violet-900/50 dark:bg-violet-950/20"><div className="flex items-start gap-2"><Bell className="mt-0.5 h-4 w-4 shrink-0 text-violet-600 dark:text-violet-300" /><div className="min-w-0 flex-1"><p className="font-bold text-sm text-slate-800 dark:text-slate-100">{reminder.title}</p><p className="text-xs text-slate-600 dark:text-slate-300">{reminder.subject} · {reminder.topic}</p><p className="text-xs text-slate-500 dark:text-slate-400">Rencana: {reminder.scheduledDate} · {reminder.message}</p><button type="button" onClick={() => { setLearningSummarySubject(reminder.subject); setLearningSummaryTopic(reminder.topic); setStudentView('followup'); setActiveTab('students'); if (workspaceMode === 'teaching') { setTeachingView('kelas-saya'); setKelasSection('tindak-lanjut'); } setShowAttendanceReminders(false); }} className="mt-2 rounded-lg bg-violet-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-violet-700">Buka tindak lanjut</button></div></div></div>)}</div>}
+                {learningInterventionReminders.length > 0 && <div className="mt-3 space-y-2 border-t border-slate-100 pt-3 dark:border-slate-700">{learningInterventionReminders.map((reminder) => <div key={reminder.id} className="rounded-xl border border-violet-100 bg-violet-50/70 p-3 dark:border-violet-900/50 dark:bg-violet-950/20"><div className="flex items-start gap-2"><Bell className="mt-0.5 h-4 w-4 shrink-0 text-violet-600 dark:text-violet-300" /><div className="min-w-0 flex-1"><p className="font-bold text-sm text-slate-800 dark:text-slate-100">{reminder.title}</p><p className="text-xs text-slate-600 dark:text-slate-300">{reminder.subject} · {reminder.topic}</p><p className="text-xs text-slate-500 dark:text-slate-400">Rencana: {reminder.scheduledDate} · {reminder.message}</p><button type="button" onClick={() => { setLearningSummarySubject(reminder.subject); setLearningSummaryTopic(reminder.topic); if (workspaceMode === 'teaching') { setStudentView('followup'); setActiveTab('students'); setTeachingView('kelas-saya'); setKelasSection('tindak-lanjut'); } else { setActiveTab('perkembangan'); } setShowAttendanceReminders(false); }} className="mt-2 rounded-lg bg-violet-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-violet-700">Buka tindak lanjut</button></div></div></div>)}</div>}
               </div>}
             </div>}
             {/* Utilitas Sistem untuk admin pada Mode Pengajar mobile (Keputusan K9):
@@ -3102,7 +3125,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
 
         {/* Content Scrollable Area */}
         <div className="min-w-0 flex-1 overflow-auto p-4 pb-[calc(10rem+env(safe-area-inset-bottom))] md:p-8 md:pb-8">
-          {legacyTabNotice && <div className="mx-auto mb-5 flex max-w-6xl items-start gap-3 rounded-2xl border border-blue-200 bg-blue-50 p-4 text-blue-900 shadow-sm dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-100" role="status"><LayoutDashboard className="mt-0.5 h-5 w-5 shrink-0 text-blue-600 dark:text-blue-300" /><div className="min-w-0 flex-1"><p className="font-bold">Tautan lama diarahkan ke Ringkasan Kelas.</p><p className="mt-1 text-sm text-blue-800/80 dark:text-blue-200/80">Alamat yang Anda buka tidak lagi dipakai; Anda sekarang berada di langkah pertama wizard.</p></div><button type="button" onClick={() => setLegacyTabNotice(false)} className="shrink-0 rounded-lg px-2 py-1 text-xs font-bold text-blue-700 hover:bg-blue-100 dark:text-blue-200 dark:hover:bg-blue-900/40">Tutup</button></div>}
+          {legacyTabNotice && <div className="mx-auto mb-5 flex max-w-6xl items-start gap-3 rounded-2xl border border-blue-200 bg-blue-50 p-4 text-blue-900 shadow-sm dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-100" role="status"><LayoutDashboard className="mt-0.5 h-5 w-5 shrink-0 text-blue-600 dark:text-blue-300" /><div className="min-w-0 flex-1"><p className="font-bold">Tautan lama diarahkan ke Hari Ini.</p><p className="mt-1 text-sm text-blue-800/80 dark:text-blue-200/80">Alamat yang Anda buka tidak lagi dipakai; Anda sekarang berada di Hari Ini Mode Perwalian.</p></div><button type="button" onClick={() => setLegacyTabNotice(false)} className="shrink-0 rounded-lg px-2 py-1 text-xs font-bold text-blue-700 hover:bg-blue-100 dark:text-blue-200 dark:hover:bg-blue-900/40">Tutup</button></div>}
 
           {/* Bilah panduan wizard — Tahap 1: konteks langkah + jalan pintas subpanel.
               Baris "Pekerjaan Berikutnya" dan status Panduan Penyiapan adalah
@@ -3111,14 +3134,14 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
           <div className="mx-auto mb-5 max-w-6xl">
             <div className="md:hidden mb-3 flex items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-slate-700 dark:bg-slate-800">
               <div className="min-w-0 flex-1">
-                <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">{wizardPosition.area === 'utility' ? 'Utilitas' : `Langkah ${Math.max(activeWizardStepIndex, 0) + 1} dari ${visibleWizardSteps.length}`}</p>
+                <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">{wizardPosition.area === 'utility' ? 'Utilitas' : 'Mode Perwalian'}</p>
                 <p className="truncate text-sm font-bold text-slate-800 dark:text-slate-100">{activeWizardStep?.label}</p>
                 {wizardPosition.area === 'wizard' && <div className="mt-2 flex gap-1">{visibleWizardSteps.map((step) => <span key={step.id} className={`h-1 flex-1 rounded-full ${step.id === wizardPosition.stepId ? 'bg-blue-500' : visitedWizardSteps.has(step.id) ? 'bg-slate-300 dark:bg-slate-600' : 'bg-slate-200 dark:bg-slate-700'}`} />)}</div>}
               </div>
-              <button type="button" onClick={() => setShowMobileMoreMenu(true)} className="shrink-0 rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700">Semua langkah</button>
+              <button type="button" onClick={() => setShowMobileMoreMenu(true)} className="shrink-0 rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700">Semua menu</button>
             </div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-800">
-              <p className="text-[10px] font-black uppercase tracking-widest text-blue-600 dark:text-blue-400">{wizardPosition.area === 'utility' ? 'Utilitas Pengaturan Sistem' : `Langkah ${activeWizardStepIndex + 1} dari ${visibleWizardSteps.length} · Mode Perwalian`}</p>
+              <p className="text-[10px] font-black uppercase tracking-widest text-blue-600 dark:text-blue-400">{wizardPosition.area === 'utility' ? 'Utilitas Pengaturan Sistem' : 'Mode Perwalian'}</p>
               <h3 className="mt-1 text-base font-black text-slate-800 dark:text-slate-100">{activeWizardStep?.label}</h3>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{activeWizardStep?.description}</p>
               {activeWizardStep && activeWizardStep.subs.length > 1 && (() => {
@@ -3147,7 +3170,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                 </>;
               })()}
             </div>
-            {workspaceMode === 'homeroom' && wizardPosition.area === 'wizard' && wizardPosition.stepId === 'ringkasan' && (
+            {workspaceMode === 'homeroom' && wizardPosition.area === 'wizard' && wizardPosition.stepId === 'hari-ini' && (
               <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-800">
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -3163,7 +3186,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                   <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 dark:border-slate-700">
                     <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Pekerjaan Berikutnya</span>
                     {totalHeaderReminders > 0 ? <button type="button" onClick={() => setShowAttendanceReminders(true)} className="rounded-full bg-amber-100 px-3 py-1.5 text-xs font-bold text-amber-700 hover:bg-amber-200 dark:bg-amber-950/40 dark:text-amber-300">{totalHeaderReminders} pengingat perlu dilihat</button> : <span className="text-xs text-slate-500 dark:text-slate-400">Tidak ada pengingat yang tertunda saat ini.</span>}
-                    <button type="button" onClick={() => goToWizardTarget('ringkasan', 'pengingat')} className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-200 dark:bg-slate-700/60 dark:text-slate-300">Buka Pusat Pengingat</button>
+                    <button type="button" onClick={() => goToWizardTarget('hari-ini', 'pengingat')} className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-200 dark:bg-slate-700/60 dark:text-slate-300">Buka Pusat Pengingat</button>
                   </div>
                 </>}
               </div>
@@ -3216,9 +3239,9 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                 {workspaceMode === 'homeroom' && classData.classId && (
                   <HomeroomToday
                     classId={classData.classId}
-                    onOpenAttendance={() => setActiveTab('attendance')}
-                    onOpenRecap={(studentName) => { setReportCategory('attendance'); setReportSearch(studentName); setActiveTab('reports'); }}
-                    onOpenCases={() => { setMonitoringSubTab('cases'); setActiveTab('monitoring'); }}
+                    onOpenAttendance={() => { setWizardHint({ stepId: 'presensi', subId: 'presensi', target: { tab: 'attendance' } }); setActiveTab('attendance'); }}
+                    onOpenRecap={(studentName) => { setWizardHint({ stepId: 'presensi', subId: 'rekap-pola', target: { tab: 'reports', reportCategory: 'attendance' } }); setReportCategory('attendance'); setReportSearch(studentName); setActiveTab('reports'); }}
+                    onOpenCases={() => { setWizardHint({ stepId: 'perkembangan', subId: 'kasus', target: { tab: 'monitoring', monitoringSubTab: 'cases' } }); setMonitoringSubTab('cases'); setActiveTab('monitoring'); }}
                     notify={notify}
                   />
                 )}
@@ -3862,13 +3885,16 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                   </div>
                   <span className="w-fit rounded-full bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-600 dark:bg-slate-700 dark:text-slate-300">{classData.students.filter((student) => student.status === 'Aktif').length} siswa aktif</span>
                 </div>
-                <div role="tablist" aria-label="Bagian menu siswa" className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  {([
+                <div role="tablist" aria-label="Bagian menu siswa" className={`mt-4 grid grid-cols-1 gap-2 ${workspaceMode === 'teaching' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+                  {(workspaceMode === 'teaching' ? ([
                     ['roster', 'Daftar Siswa', 'Data dan status siswa', Users],
-                    ['progress', workspaceMode === 'teaching' ? 'Perkembangan Belajar' : 'Perkembangan', 'Peta dan ringkasan belajar', Activity],
+                    ['progress', 'Perkembangan Belajar', 'Peta dan ringkasan belajar', Activity],
                     ['followup', 'Tindak Lanjut', 'Dukungan dan evaluasi', ShieldAlert],
-                  ] as const).map(([key, label, description, Icon]) => (
-                    <button key={key} type="button" role="tab" aria-selected={studentView === key} onClick={() => setStudentView(key)} className={studentView === key ? 'rounded-xl border border-violet-300 bg-violet-50 px-3 py-2.5 text-left text-violet-700 transition dark:border-violet-700 dark:bg-violet-950/30 dark:text-violet-300' : 'rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-left text-slate-600 transition hover:border-violet-200 hover:bg-violet-50/50 dark:border-slate-700 dark:bg-slate-900/50 dark:text-slate-300'}>
+                  ] as const) : ([
+                    ['roster', 'Daftar Siswa', 'Data dan status siswa', Users],
+                    ['perkembangan', 'Perkembangan', 'Satu linimasa per siswa', Activity],
+                  ] as const)).map(([key, label, description, Icon]) => (
+                    <button key={key} type="button" role="tab" aria-selected={key === 'perkembangan' ? false : studentView === key} onClick={() => key === 'perkembangan' ? setActiveTab('perkembangan') : setStudentView(key)} className={(key !== 'perkembangan' && studentView === key) ? 'rounded-xl border border-violet-300 bg-violet-50 px-3 py-2.5 text-left text-violet-700 transition dark:border-violet-700 dark:bg-violet-950/30 dark:text-violet-300' : 'rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-left text-slate-600 transition hover:border-violet-200 hover:bg-violet-50/50 dark:border-slate-700 dark:bg-slate-900/50 dark:text-slate-300'}>
                       <span className="flex items-center gap-2 text-sm font-bold"><Icon className="h-4 w-4 shrink-0" aria-hidden="true" />{label}</span>
                       <span className="mt-0.5 block text-[11px]">{description}</span>
                     </button>
@@ -5256,7 +5282,9 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
             <div className="mx-auto max-w-6xl space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500 pb-12">
               <div className="flex gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm dark:border-slate-700 dark:bg-slate-800">
                 {userRole !== 'teacher' && <button type="button" onClick={() => setMonitoringSubTab('cases')} className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold transition-all ${monitoringSubTab === 'cases' ? 'bg-amber-500 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700'}`}><ShieldAlert className="h-4 w-4" aria-hidden="true" /> Kasus Pembinaan</button>}
-                <button type="button" onClick={() => setMonitoringSubTab('activity')} className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold transition-all ${monitoringSubTab === 'activity' ? 'bg-cyan-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700'}`}><Activity className="h-4 w-4" aria-hidden="true" /> Aktivitas Belajar</button>
+                {workspaceMode === 'teaching'
+                  ? <button type="button" onClick={() => setMonitoringSubTab('activity')} className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold transition-all ${monitoringSubTab === 'activity' ? 'bg-cyan-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700'}`}><Activity className="h-4 w-4" aria-hidden="true" /> Aktivitas Belajar</button>
+                  : <button type="button" onClick={() => setActiveTab('perkembangan')} className="flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-600 transition-all hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"><Activity className="h-4 w-4" aria-hidden="true" /> Perkembangan</button>}
               </div>
               {monitoringSubTab === 'cases' && (
               <>
@@ -5650,12 +5678,17 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
             </div>
           )}
 
-          {activeTab !== 'workspace' && activeTab !== 'dashboard' && activeTab !== 'settings' && activeTab !== 'students' && activeTab !== 'attendance' && activeTab !== 'reports' && activeTab !== 'monitoring' && activeTab !== 'teaching-reports' && activeTab !== 'teaching-attendance' && activeTab !== 'academic' && activeTab !== 'behavior' && (
+          {activeTab === 'perkembangan' && (
+            canViewLearningProfiles
+              ? <StudentDevelopment classId={classData.classId} students={classData.students} notify={notify} />
+              : <div className="mx-auto max-w-6xl rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm dark:border-slate-700 dark:bg-slate-800"><p className="font-bold text-slate-800 dark:text-slate-100">Perkembangan hanya untuk wali kelas, guru, dan BK.</p></div>
+          )}
+          {activeTab !== 'workspace' && activeTab !== 'dashboard' && activeTab !== 'settings' && activeTab !== 'students' && activeTab !== 'perkembangan' && activeTab !== 'attendance' && activeTab !== 'reports' && activeTab !== 'monitoring' && activeTab !== 'teaching-reports' && activeTab !== 'teaching-attendance' && activeTab !== 'academic' && activeTab !== 'behavior' && (
             <div className="flex items-center justify-center h-full text-slate-500 animate-in fade-in">
               <div className="text-center">
                 <LayoutDashboard className="h-12 w-12 mx-auto mb-4 text-slate-300" />
                 <h3 className="text-xl font-semibold text-slate-700 dark:text-slate-200">Tautan lama diarahkan ke Ringkasan Kelas</h3>
-                <p className="text-slate-400 mt-2">Halaman “{activeTab}” tidak dikenal, jadi Anda dipindahkan ke langkah pertama wizard.</p>
+                <p className="text-slate-400 mt-2">Halaman “{activeTab}” tidak dikenal, jadi Anda dipindahkan ke Hari Ini.</p>
               </div>
             </div>
           )}
@@ -5703,15 +5736,16 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
       {showMobileMoreMenu && isHomeroomShell && (
         <div className="md:hidden fixed inset-0 z-50 flex items-end bg-slate-900/40" onClick={() => setShowMobileMoreMenu(false)}>
           <div className="w-full max-h-[85vh] overflow-y-auto bg-white dark:bg-slate-800 rounded-t-3xl p-5 pb-8 animate-in slide-in-from-bottom-8" onClick={(event) => event.stopPropagation()}>
-            <div className="w-10 h-1 rounded-full bg-slate-200 dark:bg-slate-600 mx-auto mb-5" /><h3 className="font-bold text-slate-800 dark:text-slate-100 mb-1">Semua Langkah</h3>
-            <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">Wizard Perwalian — semua langkah dapat dibuka langsung kapan pun.</p>
+            <div className="w-10 h-1 rounded-full bg-slate-200 dark:bg-slate-600 mx-auto mb-5" /><h3 className="font-bold text-slate-800 dark:text-slate-100 mb-1">Semua Menu</h3>
+            <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">Mode Perwalian — semua menu dapat dibuka langsung kapan pun.</p>
             <ol className="space-y-2">
-              {visibleWizardSteps.map((step, index) => {
+              {visibleWizardSteps.map((step) => {
                 const isActive = wizardPosition.area === 'wizard' && wizardPosition.stepId === step.id;
+                const StepIcon = homeroomMenuIcons[step.id] || LayoutDashboard;
                 return (
                   <li key={step.id}>
-                    <button type="button" onClick={() => { goToWizardStep(step); setShowMobileMoreMenu(false); }} aria-current={isActive ? 'step' : undefined} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition ${isActive ? 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' : 'bg-slate-50 text-slate-700 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-700/60'}`}>
-                      <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-black ${isActive ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-200'}`}>{index + 1}</span>
+                    <button type="button" onClick={() => { goToWizardStep(step); setShowMobileMoreMenu(false); }} aria-current={isActive ? 'page' : undefined} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition ${isActive ? 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' : 'bg-slate-50 text-slate-700 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-700/60'}`}>
+                      <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${isActive ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-300'}`}><StepIcon className="h-3.5 w-3.5" aria-hidden="true" /></span>
                       <span className="min-w-0 flex-1">
                         <span className="block text-sm font-bold">{step.label}</span>
                         <span className="block truncate text-[11px] text-slate-400">{step.subs.map((sub) => sub.label).join(' · ')}</span>

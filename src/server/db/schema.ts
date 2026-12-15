@@ -364,6 +364,7 @@ export const studentLearningObservations = sqliteTable('student_learning_observa
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
 });
 
+
 export const studentLearningCheckpoints = sqliteTable('student_learning_checkpoints', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   studentId: integer('student_id').notNull().references(() => users.id),
@@ -439,6 +440,23 @@ export const studentContactNotes = sqliteTable('student_contact_notes', {
   followUpDate: text('follow_up_date'), // YYYY-MM-DD
   triggerStage: integer('trigger_stage'), // 0 pantau tren, 1, 2, 3
   triggerLastAlfaDate: text('trigger_last_alfa_date'),
+  recordedBy: integer('recorded_by').notNull().references(() => users.id),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
+});
+
+// W5: satu Perkembangan per siswa. Catatan baru dari formulir gabungan
+// tinggal di tabel aditif ini; data lama Perkembangan Belajar, intervensi,
+// Aktivitas Belajar, dan catatan kontak W4 tetap di tabel asalnya dan hanya
+// dibaca untuk linimasa gabungan — tidak diubah, tidak dipindah.
+export const studentDevelopmentNotes = sqliteTable('student_development_notes', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  studentId: integer('student_id').notNull().references(() => users.id),
+  classId: integer('class_id').notNull().references(() => classes.id),
+  kind: text('kind', { enum: ['catatan', 'observasi', 'intervensi', 'tindak_lanjut'] }).notNull().default('catatan'),
+  date: text('date').notNull(), // YYYY-MM-DD
+  body: text('body').notNull(),
+  followUp: text('follow_up'),
+  followUpDate: text('follow_up_date'), // YYYY-MM-DD
   recordedBy: integer('recorded_by').notNull().references(() => users.id),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
 });

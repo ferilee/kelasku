@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { serveStatic } from 'hono/bun';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { db } from './server/db';
-import { announcements, teachingAnnouncements, agenda, quotes, users, attendance, grades, subjects, classOfficers, assignments, assignmentClasses, submissions, schedules, attendanceReminderExceptions, scheduleChangeRequests, teachingJournals, behaviorRecords, achievements, pageSettings, galleryItems, classes, teachingAssignments, userRoles, studentCases, caseUpdates, studentActivitySessions, studentActivityLogs, studentLearningProfiles, studentLearningObservations, studentLearningCheckpoints, studentLearningInterventions, studentLearningInterventionMembers, studentLearningInterventionEvaluations, studentLoginEvents, ruasLinkAttempts, studentContactNotes } from './server/db/schema';
+import { announcements, teachingAnnouncements, agenda, quotes, users, attendance, grades, subjects, classOfficers, assignments, assignmentClasses, submissions, schedules, attendanceReminderExceptions, scheduleChangeRequests, teachingJournals, behaviorRecords, achievements, pageSettings, galleryItems, classes, teachingAssignments, userRoles, studentCases, caseUpdates, studentActivitySessions, studentActivityLogs, studentLearningProfiles, studentLearningObservations, studentLearningCheckpoints, studentLearningInterventions, studentLearningInterventionMembers, studentLearningInterventionEvaluations, studentLoginEvents, ruasLinkAttempts, studentContactNotes, studentDevelopmentNotes } from './server/db/schema';
 import { eq, and, like, isNull, isNotNull, inArray, lt, lte, gte, ne, desc } from 'drizzle-orm';
 import { deleteObject, getStorageErrorCode, isRustFsReference, MAX_ASSIGNMENT_FILE_SIZE, MAX_SUBMISSION_FILE_SIZE, readObject, storageErrorResponse, uploadPdf } from './server/storage';
 
@@ -3754,6 +3754,212 @@ app.post('/api/students/:id/contact-notes', async (c) => {
       summary, agreement, followUpDate, triggerStage, triggerLastAlfaDate, recordedBy: user.id,
     }).returning();
     return c.json(serializeContactNote(inserted[0]), 201);
+  } catch (err: any) { return c.json({ error: err.message }, 500); }
+});
+
+
+// --- W5: satu Perkembangan per siswa -------------------------------------
+// Linimasa gabungan membaca data lama apa adanya dari tabel asalnya
+// (profil/observasi/checkpoint Perkembangan Belajar, intervensi +
+// evaluasinya, sesi Aktivitas Belajar, catatan kontak W4) dan catatan baru
+// dari formulir gabungan (student_development_notes). Tidak ada data lama
+// yang diubah, dipindah, atau dihapus oleh jalur ini.
+const DEVELOPMENT_NOTE_KINDS = new Set(['catatan', 'observasi', 'intervensi', 'tindak_lanjut']);
+const DEVELOPMENT_KIND_LABELS: Record<string, string> = {
+  catatan: 'Catatan Perkembangan',
+  observasi: 'Observasi Belajar',
+  intervensi: 'Rencana Intervensi',
+  tindak_lanjut: 'Tindak Lanjut',
+  profil: 'Profil Belajar',
+  checkpoint: 'Checkpoint Belajar',
+  evaluasi: 'Evaluasi Intervensi',
+  aktivitas: 'Aktivitas Belajar',
+  kontak: 'Catatan Kontak',
+};
+
+type DevelopmentTimelineItem = {
+  id: string;
+  kind: string;
+  kindLabel: string;
+  date: string; // YYYY-MM-DD
+  title: string;
+  body: string;
+  meta: string | null;
+  followUp: string | null;
+  followUpDate: string | null;
+  recordedByName: string | null;
+  sortKey: string;
+};
+
+const jakartaDateOf = (value: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: JAKARTA_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(value);
+
+app.get('/api/students/:id/development-timeline', async (c) => {
+  try {
+    const user = getAuthenticatedUser(c);
+    const id = Number(c.req.param('id'));
+    if (!user || !canManageLearningProfiles(user) || !Number.isInteger(id) || id <= 0) return c.json({ error: 'Anda tidak memiliki akses ke perkembangan siswa ini.' }, 403);
+    const context = await getAccessibleLearningStudent(user, id);
+    if (!context) return c.json({ error: 'Siswa tidak ditemukan atau tidak termasuk kelas yang dapat Anda akses.' }, 404);
+
+    const [noteRows, profileRows, observationRows, checkpointRows, memberRows, evaluationRows, sessionRows, logRows, contactRows, recorderRows] = await Promise.all([
+      db.select().from(studentDevelopmentNotes).where(eq(studentDevelopmentNotes.studentId, id)),
+      db.select().from(studentLearningProfiles).where(eq(studentLearningProfiles.studentId, id)),
+      db.select().from(studentLearningObservations).where(eq(studentLearningObservations.studentId, id)),
+      db.select().from(studentLearningCheckpoints).where(eq(studentLearningCheckpoints.studentId, id)),
+      db.select().from(studentLearningInterventionMembers).where(eq(studentLearningInterventionMembers.studentId, id)),
+      db.select().from(studentLearningInterventionEvaluations).where(eq(studentLearningInterventionEvaluations.studentId, id)),
+      db.select().from(studentActivitySessions).where(eq(studentActivitySessions.studentId, id)),
+      db.select({ id: studentActivityLogs.id, sessionId: studentActivityLogs.sessionId, action: studentActivityLogs.action, resourceTitle: studentActivityLogs.resourceTitle, occurredAt: studentActivityLogs.occurredAt }).from(studentActivityLogs).where(eq(studentActivityLogs.studentId, id)),
+      db.select().from(studentContactNotes).where(eq(studentContactNotes.studentId, id)),
+      db.select({ id: users.id, name: users.name }).from(users),
+    ]);
+    const interventionIds = [...new Set([...memberRows.map((row) => row.interventionId), ...evaluationRows.map((row) => row.interventionId)])];
+    const interventionRows = interventionIds.length
+      ? await db.select().from(studentLearningInterventions).where(inArray(studentLearningInterventions.id, interventionIds))
+      : [];
+    const interventionById = new Map(interventionRows.map((row) => [row.id, row]));
+    const recorderName = (recorderId: number | null | undefined) => recorderId ? recorderRows.find((row) => row.id === recorderId)?.name || null : null;
+    const items: DevelopmentTimelineItem[] = [];
+    const push = (item: Omit<DevelopmentTimelineItem, 'kindLabel'>) => items.push({ ...item, kindLabel: DEVELOPMENT_KIND_LABELS[item.kind] || item.kind });
+
+    for (const note of noteRows) {
+      push({
+        id: `note-${note.id}`, kind: note.kind, date: note.date,
+        title: DEVELOPMENT_KIND_LABELS[note.kind] || 'Catatan Perkembangan', body: note.body,
+        meta: null, followUp: note.followUp, followUpDate: note.followUpDate,
+        recordedByName: recorderName(note.recordedBy), sortKey: `${note.date}T${note.createdAt.toISOString()}`,
+      });
+    }
+    for (const profile of profileRows) {
+      const date = jakartaDateOf(profile.updatedAt);
+      push({
+        id: `profile-${profile.id}`, kind: 'profil', date,
+        title: `${profile.subject} · ${profile.topic}`,
+        body: [profile.strengths ? `Kekuatan: ${profile.strengths}` : '', profile.supportNeeds ? `Kebutuhan dukungan: ${profile.supportNeeds}` : ''].filter(Boolean).join('\n') || 'Profil belajar tercatat.',
+        meta: `Konsep ${profile.conceptLevel}/4 · Penalaran ${profile.reasoningLevel}/4 · Literasi ${profile.literacyLevel}/4 · Mandiri ${profile.independenceLevel}/4`,
+        followUp: null, followUpDate: null, recordedByName: recorderName(profile.updatedBy),
+        sortKey: `${date}T${profile.updatedAt.toISOString()}`,
+      });
+    }
+    for (const observation of observationRows) {
+      push({
+        id: `observation-${observation.id}`, kind: 'observasi', date: observation.date,
+        title: `${observation.subject} · ${observation.topic}`, body: observation.note,
+        meta: observation.category, followUp: null, followUpDate: null,
+        recordedByName: recorderName(observation.recordedBy), sortKey: `${observation.date}T${observation.createdAt.toISOString()}`,
+      });
+    }
+    for (const checkpoint of checkpointRows) {
+      push({
+        id: `checkpoint-${checkpoint.id}`, kind: 'checkpoint', date: checkpoint.date,
+        title: `${checkpoint.subject} · ${checkpoint.topic}`, body: checkpoint.reflection || 'Checkpoint belajar tercatat.',
+        meta: `Ingatan ${checkpoint.recallLevel}/4 · Penalaran ${checkpoint.reasoningLevel}/4 · Transfer ${checkpoint.transferLevel}/4`,
+        followUp: null, followUpDate: null, recordedByName: recorderName(checkpoint.recordedBy),
+        sortKey: `${checkpoint.date}T${checkpoint.createdAt.toISOString()}`,
+      });
+    }
+    for (const member of memberRows) {
+      const intervention = interventionById.get(member.interventionId);
+      if (!intervention) continue;
+      const date = intervention.scheduledDate || jakartaDateOf(intervention.createdAt);
+      push({
+        id: `intervention-${intervention.id}`, kind: 'intervensi', date,
+        title: intervention.title,
+        body: `Tujuan: ${intervention.goal}\nStrategi: ${intervention.strategy}`,
+        meta: `${intervention.subject} · ${intervention.topic} · status ${intervention.status}`,
+        followUp: null, followUpDate: intervention.scheduledDate,
+        recordedByName: recorderName(intervention.createdBy), sortKey: `${date}T${intervention.createdAt.toISOString()}`,
+      });
+    }
+    for (const evaluation of evaluationRows) {
+      const intervention = interventionById.get(evaluation.interventionId);
+      const baseline = (evaluation.baselineConceptLevel + evaluation.baselineReasoningLevel + evaluation.baselineLiteracyLevel + evaluation.baselineIndependenceLevel) / 4;
+      const final = (evaluation.finalConceptLevel + evaluation.finalReasoningLevel + evaluation.finalLiteracyLevel + evaluation.finalIndependenceLevel) / 4;
+      const delta = Math.round((final - baseline) * 10) / 10;
+      push({
+        id: `evaluation-${evaluation.id}`, kind: 'evaluasi', date: evaluation.date,
+        title: intervention ? intervention.title : 'Evaluasi intervensi',
+        body: evaluation.note || 'Evaluasi intervensi tercatat.',
+        meta: `Rata-rata ${baseline.toFixed(1)}/4 → ${final.toFixed(1)}/4 (${delta > 0 ? '+' : ''}${delta})`,
+        followUp: null, followUpDate: null, recordedByName: recorderName(evaluation.recordedBy),
+        sortKey: `${evaluation.date}T${evaluation.createdAt.toISOString()}`,
+      });
+    }
+    // Aktivitas Belajar diringkas per sesi (maksimal 60 sesi terakhir) agar
+    // linimasa tetap terbaca; rincian per tindakan tetap ada di laporan
+    // aktivitas lama untuk Mode Pengajar.
+    const logsBySession = new Map<number, typeof logRows>();
+    for (const log of logRows) {
+      const list = logsBySession.get(log.sessionId) || [];
+      list.push(log);
+      logsBySession.set(log.sessionId, list);
+    }
+    const recentSessions = [...sessionRows].sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime()).slice(0, 60);
+    for (const session of recentSessions) {
+      const date = jakartaDateOf(session.startedAt);
+      const logs = logsBySession.get(session.id) || [];
+      const titles = [...new Set(logs.map((log) => log.resourceTitle).filter(Boolean))].slice(0, 3);
+      const minutes = Math.round(session.activeSeconds / 60);
+      push({
+        id: `activity-${session.id}`, kind: 'aktivitas', date,
+        title: 'Sesi aktivitas belajar',
+        body: titles.length ? `Membuka: ${titles.join(' · ')}` : 'Sesi akses portal belajar.',
+        meta: `${logs.length} tindakan · aktif ±${minutes} menit`,
+        followUp: null, followUpDate: null, recordedByName: null,
+        sortKey: `${date}T${session.startedAt.toISOString()}`,
+      });
+    }
+    const contactTargetLabels: Record<string, string> = { murid: 'murid', orang_tua: 'orang tua', bk: 'BK/kesiswaan' };
+    const contactChannelLabels: Record<string, string> = { wa: 'WhatsApp', telepon: 'telepon', tatap_muka: 'tatap muka', lainnya: 'lainnya' };
+    for (const contact of contactRows) {
+      push({
+        id: `contact-${contact.id}`, kind: 'kontak', date: contact.contactDate,
+        title: `Kontak ${contactTargetLabels[contact.target] || contact.target} via ${contactChannelLabels[contact.channel] || contact.channel}`,
+        body: contact.summary, meta: null, followUp: contact.agreement, followUpDate: contact.followUpDate,
+        recordedByName: recorderName(contact.recordedBy), sortKey: `${contact.contactDate}T${contact.createdAt.toISOString()}`,
+      });
+    }
+
+    items.sort((a, b) => b.sortKey.localeCompare(a.sortKey) || b.id.localeCompare(a.id));
+    const counts: Record<string, number> = {};
+    for (const item of items) counts[item.kind] = (counts[item.kind] || 0) + 1;
+    return c.json({
+      student: { id: context.student.id.toString(), name: context.student.name, identifier: context.student.identifier, status: context.student.status, classId: context.student.classId?.toString() || '', className: context.classItem?.name || 'Kelas' },
+      counts,
+      items: items.map(({ sortKey, ...item }) => item),
+    });
+  } catch (err: any) { return c.json({ error: err.message }, 500); }
+});
+
+app.post('/api/students/:id/development-notes', async (c) => {
+  try {
+    const user = getAuthenticatedUser(c);
+    const id = Number(c.req.param('id'));
+    if (!user || !canManageLearningProfiles(user) || !Number.isInteger(id) || id <= 0) return c.json({ error: 'Anda tidak memiliki akses mencatat perkembangan siswa ini.' }, 403);
+    const context = await getAccessibleLearningStudent(user, id);
+    if (!context || !context.student.classId) return c.json({ error: 'Siswa tidak ditemukan atau tidak termasuk kelas yang dapat Anda akses.' }, 404);
+    const body = await c.req.json().catch(() => ({}));
+    const kind = typeof body.kind === 'string' && body.kind ? body.kind : 'catatan';
+    const date = typeof body.date === 'string' && body.date ? body.date : jakartaDateString();
+    const noteBody = typeof body.body === 'string' ? body.body.trim() : '';
+    const followUp = typeof body.followUp === 'string' && body.followUp.trim() ? body.followUp.trim() : null;
+    const followUpDate = typeof body.followUpDate === 'string' && body.followUpDate ? body.followUpDate : null;
+    if (!DEVELOPMENT_NOTE_KINDS.has(kind) || !isValidDateString(date) || !noteBody || noteBody.length > 2000
+      || (followUp !== null && followUp.length > 1000)
+      || (followUpDate !== null && !isValidDateString(followUpDate))) {
+      return c.json({ error: 'Data catatan perkembangan belum lengkap atau tidak valid.' }, 400);
+    }
+    const inserted = await db.insert(studentDevelopmentNotes).values({
+      studentId: id, classId: context.student.classId,
+      kind: kind as 'catatan' | 'observasi' | 'intervensi' | 'tindak_lanjut',
+      date, body: noteBody, followUp, followUpDate, recordedBy: user.id,
+    }).returning();
+    const note = inserted[0];
+    return c.json({
+      id: `note-${note.id}`, kind: note.kind, kindLabel: DEVELOPMENT_KIND_LABELS[note.kind] || note.kind,
+      date: note.date, title: DEVELOPMENT_KIND_LABELS[note.kind] || 'Catatan Perkembangan', body: note.body,
+      meta: null, followUp: note.followUp, followUpDate: note.followUpDate, recordedByName: user.name,
+    }, 201);
   } catch (err: any) { return c.json({ error: err.message }, 500); }
 });
 

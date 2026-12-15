@@ -5,6 +5,7 @@ import { formatAnnouncementDate, isAnnouncementExpired } from './announcementDat
 import { getJakartaDateValue, getJakartaNow, isScheduleOngoing } from './scheduleTime';
 import { useNotifications } from './NotificationCenter';
 import { ThemePicker } from './ThemeContext';
+import { JaringanTKJBackground } from './JaringanTKJBackground';
 
 // The school's name exists nowhere as data (no API field, no page
 // setting), so the footer states it as a constant. The class name, by
@@ -208,6 +209,7 @@ const LandingPage = ({
           <div aria-hidden="true" className="absolute -left-24 top-32 h-64 w-64 rounded-full bg-sky-300/20 blur-3xl" />
           <div aria-hidden="true" className="absolute right-[34%] top-10 h-28 w-28 rounded-full bg-white/15 blur-2xl" />
           <div aria-hidden="true" className="absolute -right-20 bottom-0 h-72 w-72 rounded-full bg-cyan-300/20 blur-3xl" />
+          <JaringanTKJBackground />
           <nav className="relative z-40 w-full py-5">
             <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-6">
               <div className="flex min-w-0 items-center gap-3">

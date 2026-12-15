@@ -2431,7 +2431,15 @@ app.post('/api/attendance', async (c) => {
       if (records.some((record: any) => !maleStudentIds.has(Number(record.studentId)))) return c.json({ error: 'Presensi Sholat Jumat hanya untuk siswa laki-laki.' }, 400);
     }
 
-    if (eligibleIds.length) await db.delete(attendance).where(and(eq(attendance.date, date), eq(attendance.type, type), ...(type === 'mapel' ? [eq(attendance.subject, subject)] : []), inArray(attendance.userId, eligibleIds)));
+    // W2 (presensi jujur): only the students explicitly submitted are
+    // rewritten. Students left unmarked keep whatever row they already
+    // had (or none) — saving a partial day must never delete other
+    // students' rows or fabricate Hadir/Sholat rows for the unmarked.
+    const submittedIds = records.map((record: any) => Number(record.studentId));
+    if (new Set(submittedIds).size !== submittedIds.length) {
+      return c.json({ error: 'Ada siswa yang tercatat ganda dalam satu penyimpanan presensi.' }, 400);
+    }
+    if (submittedIds.length) await db.delete(attendance).where(and(eq(attendance.date, date), eq(attendance.type, type), ...(type === 'mapel' ? [eq(attendance.subject, subject)] : []), inArray(attendance.userId, submittedIds)));
 
     // Insert new ones after all validation has passed.
     if (records.length > 0) {

@@ -1754,7 +1754,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
 
   const [attendanceSearch, setAttendanceSearch] = useState('');
   const [attendanceGenderFilter, setAttendanceGenderFilter] = useState<'all' | 'L' | 'P'>('all');
-  const [attendanceStatusFilter, setAttendanceStatusFilter] = useState<'all' | 'Hadir' | 'Sakit' | 'Izin' | 'Alfa' | 'Sholat' | 'Berhalangan'>('all');
+  const [attendanceStatusFilter, setAttendanceStatusFilter] = useState<'all' | 'Hadir' | 'Sakit' | 'Izin' | 'Alfa' | 'Sholat' | 'Berhalangan' | 'Belum dicatat'>('all');
 
   const [reportSearch, setReportSearch] = useState('');
   const [reportGenderFilter, setReportGenderFilter] = useState<'all' | 'L' | 'P'>('all');
@@ -1886,11 +1886,9 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
               : r.status;
           });
           
-          classData.students.filter((student) => studentActiveOn(student, attendanceDate) && (attendanceType !== 'jumat' || student.gender === 'L')).forEach(s => {
-            if (!map[s.id]) {
-              map[s.id] = attendanceType === 'harian' ? 'Hadir' : 'Sholat';
-            }
-          });
+          // W2 (presensi jujur): students without a saved row stay
+          // unmarked ("Belum dicatat") instead of defaulting to
+          // Hadir/Sholat, so opening a day can never fabricate presence.
           setAttendanceMap(map);
         }
       } catch (err) {
@@ -1903,17 +1901,37 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
     }
   }, [attendanceDate, attendanceType, classData.students, classData.classId]);
 
+  // W2: shared summary of what is marked vs still unmarked, used for the
+  // completeness banner and the pre-save confirmation.
+  const attendanceTargets = classData.students.filter((student) => studentActiveOn(student, attendanceDate) && (attendanceType !== 'jumat' || student.gender === 'L'));
+  const attendanceCounts = attendanceTargets.reduce<Record<string, number>>((counts, student) => {
+    const status = attendanceMap[student.id];
+    if (status) counts[status] = (counts[status] || 0) + 1;
+    else counts['Belum dicatat'] = (counts['Belum dicatat'] || 0) + 1;
+    return counts;
+  }, {});
+  const attendanceUnmarked = attendanceCounts['Belum dicatat'] || 0;
+  const attendanceSummaryText = (attendanceType === 'harian' ? ['Hadir', 'Sakit', 'Izin', 'Alfa'] : attendanceType === 'jumat' ? ['Sholat', 'Alfa'] : ['Sholat', 'Berhalangan', 'Alfa'])
+    .map((status) => `${attendanceCounts[status] || 0} ${status}`).join(', ');
+
   const handleSaveAttendance = async () => {
     if (isSavingAttendance) return;
-    if (!classData.classId || !Object.keys(attendanceMap).length) {
-      return notify('Data kelas atau presensi belum siap. Muat ulang data lalu coba lagi.');
+    if (!classData.classId) {
+      return notify('Data kelas belum siap. Muat ulang data lalu coba lagi.');
     }
+    const records = attendanceTargets
+      .filter((student) => attendanceMap[student.id])
+      .map((student) => ({ studentId: student.id, status: attendanceMap[student.id] }));
+    if (!records.length) {
+      return notify('Belum ada siswa yang ditandai. Tandai statusnya dulu — siswa yang belum ditandai tidak akan tercatat apa pun.');
+    }
+    const attendanceLabel = attendanceType === 'harian' ? 'presensi harian' : attendanceType === 'dhuha' ? 'Sholat Dhuha' : attendanceType === 'dzuhur' ? 'Sholat Dzuhur' : 'Sholat Jumat';
+    const unmarkedNote = attendanceUnmarked
+      ? ` ${attendanceUnmarked} siswa belum ditandai dan tidak akan tercatat.`
+      : ' Semua siswa sudah ditandai.';
+    if (!(await confirm({ title: 'Simpan presensi', message: `Simpan ${attendanceLabel} tanggal ${attendanceDate}: ${attendanceSummaryText}.${unmarkedNote}`, confirmLabel: 'Simpan' }))) return;
     setIsSavingAttendance(true);
     try {
-      const records = Object.entries(attendanceMap).filter(([studentId]) => { const student = classData.students.find((item) => item.id === studentId); return !!student && studentActiveOn(student, attendanceDate) && (attendanceType !== 'jumat' || student.gender === 'L'); }).map(([studentId, status]) => ({
-        studentId,
-        status
-      }));
       const res = await fetch('/api/attendance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1925,7 +1943,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
         })
       });
       if (res.ok) {
-        notify('Presensi berhasil disimpan!');
+        notify(attendanceUnmarked ? `Presensi tersimpan untuk ${records.length} siswa. ${attendanceUnmarked} siswa belum ditandai dan tidak tercatat.` : 'Presensi berhasil disimpan!');
       } else {
         const result = await res.json().catch(() => null);
         notify(result?.error || `Gagal menyimpan presensi (${res.status}).`);
@@ -1936,6 +1954,18 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
     } finally {
       setIsSavingAttendance(false);
     }
+  };
+
+  // W2: conscious bulk marking replaces the old silent Hadir/Sholat
+  // default. The teacher presses this on purpose, then adjusts exceptions.
+  const handleMarkAllPresent = async () => {
+    const presentStatus = attendanceType === 'harian' ? 'Hadir' : 'Sholat';
+    const attendanceLabel = attendanceType === 'harian' ? 'presensi harian' : attendanceType === 'dhuha' ? 'Sholat Dhuha' : attendanceType === 'dzuhur' ? 'Sholat Dzuhur' : 'Sholat Jumat';
+    if (!attendanceTargets.length || !(await confirm({ title: 'Tandai presensi', message: `Jadikan ${attendanceTargets.length} siswa berstatus ${presentStatus} untuk ${attendanceLabel}? Sesudah itu ubah yang Sakit/Izin/Alfa, lalu tekan Simpan Presensi.`, confirmLabel: `Tandai ${presentStatus}` }))) return;
+    setAttendanceMap((current) => ({
+      ...current,
+      ...Object.fromEntries(attendanceTargets.map((student) => [student.id, presentStatus]))
+    }));
   };
 
   const handleMarkAllPrayerAbsent = async () => {
@@ -1956,24 +1986,41 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
       if (!res.ok) return;
       const map: Record<string, string> = {};
       (await res.json()).forEach((record: any) => { map[record.studentId] = record.status; });
-      classData.students.filter((student) => studentActiveOn(student, teachingAttendanceDate)).forEach((student) => { if (!map[student.id]) map[student.id] = 'Hadir'; });
+      // W2: unmarked students stay "Belum dicatat", never default Hadir.
       setTeachingAttendanceMap(map);
     };
     fetchTeachingAttendance().catch((error) => console.error('Error fetching teaching attendance:', error));
   }, [activeTab, teachingAttendanceDate, activeTeachingSubject, classData.classId, classData.students]);
 
+  const teachingAttendanceTargets = classData.students.filter((student) => studentActiveOn(student, teachingAttendanceDate));
+  const teachingAttendanceCounts = teachingAttendanceTargets.reduce<Record<string, number>>((counts, student) => {
+    const status = teachingAttendanceMap[student.id];
+    if (status) counts[status] = (counts[status] || 0) + 1;
+    else counts['Belum dicatat'] = (counts['Belum dicatat'] || 0) + 1;
+    return counts;
+  }, {});
+  const teachingAttendanceUnmarked = teachingAttendanceCounts['Belum dicatat'] || 0;
+
   const handleSaveTeachingAttendance = async () => {
     if (!classData.classId || !activeTeachingSubject) return notify('Pilih kartu kelas dan mata pelajaran dari Dashboard Saya terlebih dahulu.');
     if (isSavingTeachingAttendance) return;
-    if (!Object.keys(teachingAttendanceMap).length) return notify('Data siswa belum siap. Muat ulang data lalu coba lagi.');
+    const records = teachingAttendanceTargets
+      .filter((student) => teachingAttendanceMap[student.id])
+      .map((student) => ({ studentId: student.id, status: teachingAttendanceMap[student.id] }));
+    if (!records.length) return notify('Belum ada siswa yang ditandai. Tandai statusnya dulu — siswa yang belum ditandai tidak akan tercatat apa pun.');
+    const summaryText = ['Hadir', 'Sakit', 'Izin', 'Alfa'].map((status) => `${teachingAttendanceCounts[status] || 0} ${status}`).join(', ');
+    const unmarkedNote = teachingAttendanceUnmarked
+      ? ` ${teachingAttendanceUnmarked} siswa belum ditandai dan tidak akan tercatat.`
+      : ' Semua siswa sudah ditandai.';
+    if (!(await confirm({ title: 'Simpan presensi mapel', message: `Simpan presensi ${activeTeachingSubject} tanggal ${teachingAttendanceDate}: ${summaryText}.${unmarkedNote}`, confirmLabel: 'Simpan' }))) return;
     setIsSavingTeachingAttendance(true);
     try {
       const res = await fetch('/api/attendance', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
         date: teachingAttendanceDate, type: 'mapel', subject: activeTeachingSubject, classId: classData.classId,
-        records: Object.entries(teachingAttendanceMap).filter(([studentId]) => { const student = classData.students.find((item) => item.id === studentId); return !!student && studentActiveOn(student, teachingAttendanceDate); }).map(([studentId, status]) => ({ studentId, status })),
+        records,
       }) });
       if (res.ok) {
-        notify('Presensi pembelajaran berhasil disimpan.');
+        notify(teachingAttendanceUnmarked ? `Presensi pembelajaran tersimpan untuk ${records.length} siswa. ${teachingAttendanceUnmarked} siswa belum ditandai dan tidak tercatat.` : 'Presensi pembelajaran berhasil disimpan.');
         void refreshHariIniStatus();
       }
       else {
@@ -1986,6 +2033,14 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
     } finally {
       setIsSavingTeachingAttendance(false);
     }
+  };
+
+  const handleMarkAllTeachingPresent = async () => {
+    if (!teachingAttendanceTargets.length || !(await confirm({ title: 'Tandai presensi mapel', message: `Jadikan ${teachingAttendanceTargets.length} siswa berstatus Hadir untuk presensi ${activeTeachingSubject}? Sesudah itu ubah yang Sakit/Izin/Alfa, lalu tekan Simpan Presensi.`, confirmLabel: 'Tandai Hadir' }))) return;
+    setTeachingAttendanceMap((current) => ({
+      ...current,
+      ...Object.fromEntries(teachingAttendanceTargets.map((student) => [student.id, 'Hadir']))
+    }));
   };
 
   const fetchTeachingAttendanceReport = useCallback(async () => {
@@ -2312,7 +2367,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
       const matchSearch = student.name.toLowerCase().includes(attendanceSearch.toLowerCase()) || student.nisn.includes(attendanceSearch);
       const matchGender = attendanceGenderFilter === 'all' || student.gender === attendanceGenderFilter;
       
-      const currentStatus = attendanceMap[student.id] || (attendanceType === 'harian' ? 'Hadir' : 'Sholat');
+      const currentStatus = attendanceMap[student.id] || 'Belum dicatat';
       const matchStatus = attendanceStatusFilter === 'all' || currentStatus === attendanceStatusFilter;
       
       return matchSearch && matchGender && matchStatus;
@@ -3992,6 +4047,18 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                 </div>
               </div>
 
+              <div className={`rounded-2xl border p-4 text-sm shadow-sm ${attendanceUnmarked === 0 && attendanceTargets.length ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200' : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-100'}`} role="status">
+                <span className="font-bold">{attendanceType === 'harian' ? 'Presensi harian' : attendanceType === 'dhuha' ? 'Presensi Sholat Dhuha (terpisah dari alpha harian)' : attendanceType === 'dzuhur' ? 'Presensi Sholat Dzuhur (terpisah dari alpha harian)' : 'Presensi Sholat Jumat (terpisah dari alpha harian)'} {attendanceDate}:</span>{' '}
+                {attendanceTargets.length === 0
+                  ? 'tidak ada siswa aktif pada tanggal ini.'
+                  : attendanceUnmarked === attendanceTargets.length
+                    ? `belum dicatat sama sekali — ${attendanceTargets.length} siswa belum ditandai.`
+                    : attendanceUnmarked > 0
+                      ? `baru sebagian ditandai — ${attendanceSummaryText}, ${attendanceUnmarked} belum ditandai.`
+                      : `lengkap — ${attendanceSummaryText}.`}
+                <span className="mt-1 block text-xs opacity-80">Klik status yang sama sekali lagi untuk mengosongkan tanda. Siswa belum ditandai tidak akan tercatat saat disimpan.</span>
+              </div>
+
               <div className="min-w-0 bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
                 <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-700/50">
                   {filteredStudents.length === 0 ? (
@@ -4105,7 +4172,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
               <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-4 bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700">
                 <div>
                   <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100">Presensi Kelas</h3>
-                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">Kelola kehadiran harian dan ibadah siswa secara real-time.</p>
+                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">Kelola kehadiran harian dan ibadah siswa secara real-time. Presensi ibadah tercatat terpisah dan tidak masuk hitungan alpha harian. Siswa tanpa tanda berstatus Belum dicatat dan tidak tercatat apa pun.</p>
                 </div>
                 
                 <div className="flex flex-wrap items-center gap-3">
@@ -4131,6 +4198,13 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                       </button>
                     ))}
                   </div>
+                  <button
+                    onClick={handleMarkAllPresent}
+                    className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 transition-colors hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300 dark:hover:bg-emerald-950/50"
+                    title={attendanceType === 'harian' ? 'Jadikan seluruh siswa Hadir, lalu ubah pengecualiannya' : 'Jadikan seluruh siswa Sholat, lalu ubah pengecualiannya'}
+                  >
+                    <CheckSquare className="h-4 w-4" /> {attendanceType === 'harian' ? 'Hadir Semua' : 'Sholat Semua'}
+                  </button>
                   <button
                     onClick={handleMarkAllPrayerAbsent}
                     className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-600 transition-colors hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300 dark:hover:bg-red-950/50"
@@ -4178,6 +4252,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                       className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-blue-500 cursor-pointer"
                     >
                       <option value="all">Semua Status</option>
+                      <option value="Belum dicatat">Belum dicatat</option>
                       {attendanceType === 'harian' ? (
                         <>
                           <option value="Hadir">Hadir</option>
@@ -4214,11 +4289,11 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                       </tr>
                     ) : (
                       filteredAttendanceStudents.map((student) => {
-                        const currentStatus = attendanceMap[student.id] || (attendanceType === 'harian' ? 'Hadir' : 'Sholat');
+                        const currentStatus = attendanceMap[student.id];
                       
                       return (
                         <tr key={student.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                          <td className="px-6 py-4 font-medium text-slate-800 dark:text-slate-200">{student.name}</td>
+                          <td className="px-6 py-4 font-medium text-slate-800 dark:text-slate-200">{student.name}{!currentStatus && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">Belum dicatat</span>}</td>
                           <td className="px-6 py-4 font-mono text-xs">{student.gender}</td>
                           <td className="px-6 py-4">
                             <div className="flex min-w-max justify-center gap-2">
@@ -4226,7 +4301,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                                 (['Hadir', 'Sakit', 'Izin', 'Alfa'] as const).map((status) => (
                                   <button
                                     key={status}
-                                    onClick={() => setAttendanceMap(prev => ({ ...prev, [student.id]: status }))}
+                                    onClick={() => setAttendanceMap(prev => { const next = { ...prev }; if (next[student.id] === status) delete next[student.id]; else next[student.id] = status; return next; })}
                                     aria-label={status}
                                     title={status}
                                     className={`flex h-10 w-10 items-center justify-center rounded-lg text-xs font-semibold transition-all border sm:h-auto sm:w-auto sm:px-3 sm:py-1.5 ${
@@ -4253,7 +4328,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                                     <button
                                       key={status}
                                       disabled={isDisabled}
-                                      onClick={() => setAttendanceMap(prev => ({ ...prev, [student.id]: status }))}
+                                      onClick={() => setAttendanceMap(prev => { const next = { ...prev }; if (next[student.id] === status) delete next[student.id]; else next[student.id] = status; return next; })}
                                       className={`flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border ${
                                         isDisabled
                                           ? 'opacity-30 cursor-not-allowed bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700'
@@ -4384,9 +4459,23 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
               </div>}
               <div className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-800 md:flex-row md:items-center md:justify-between">
                 <div><p className="text-xs font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400">Mode Mengajar</p><h3 className="mt-1 text-xl font-bold text-slate-800 dark:text-slate-100">Presensi Mapel</h3><p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{activeTeachingSubject} · {classData.selectedClass}</p></div>
-                <input type="date" value={teachingAttendanceDate} onChange={(event) => setTeachingAttendanceDate(event.target.value)} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100" />
+                <div className="flex flex-wrap items-center gap-3">
+                  <input type="date" value={teachingAttendanceDate} onChange={(event) => setTeachingAttendanceDate(event.target.value)} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100" />
+                  <button type="button" onClick={handleMarkAllTeachingPresent} className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 transition-colors hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300 dark:hover:bg-emerald-950/50" title="Jadikan seluruh siswa Hadir, lalu ubah pengecualiannya"><CheckSquare className="h-4 w-4" /> Hadir Semua</button>
+                </div>
               </div>
-              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800"><div className="block w-0 min-w-full max-w-full h-[60vh] overflow-x-auto overflow-y-scroll overscroll-contain touch-pan-x touch-pan-y [-webkit-overflow-scrolling:touch] md:h-auto md:overflow-visible"><table className="w-full min-w-0 text-left text-sm text-slate-600 dark:text-slate-300 md:min-w-[620px]"><thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-700/95"><tr><th className="px-5 py-4">Nama Siswa</th><th className="px-5 py-4">L/P</th><th className="px-5 py-4 text-center">Status Kehadiran</th></tr></thead><tbody>{classData.students.filter((student) => studentActiveOn(student, teachingAttendanceDate)).map((student) => { const status = teachingAttendanceMap[student.id] || 'Hadir'; return <tr key={student.id} className="border-t border-slate-100 dark:border-slate-700"><td className="px-5 py-3 font-medium">{student.name}</td><td className="px-5 py-3 text-xs">{student.gender}</td><td className="px-5 py-3"><div className="flex min-w-max justify-center gap-2">{(['Hadir', 'Sakit', 'Izin', 'Alfa'] as const).map((option) => <button key={option} onClick={() => setTeachingAttendanceMap((current) => ({ ...current, [student.id]: option }))} className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${status === option ? option === 'Hadir' ? 'border-emerald-200 bg-emerald-100 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400' : option === 'Sakit' ? 'border-amber-200 bg-amber-100 text-amber-700 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-400' : option === 'Izin' ? 'border-blue-200 bg-blue-100 text-blue-700 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-400' : 'border-rose-200 bg-rose-100 text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-400' : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'}`}>{option}</button>)}</div></td></tr>; })}</tbody></table></div></div>
+              <div className={`rounded-2xl border p-4 text-sm shadow-sm ${teachingAttendanceUnmarked === 0 && teachingAttendanceTargets.length ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200' : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-100'}`} role="status">
+                <span className="font-bold">Presensi mapel {teachingAttendanceDate}:</span>{' '}
+                {teachingAttendanceTargets.length === 0
+                  ? 'tidak ada siswa aktif pada tanggal ini.'
+                  : teachingAttendanceUnmarked === teachingAttendanceTargets.length
+                    ? `belum dicatat sama sekali — ${teachingAttendanceTargets.length} siswa belum ditandai.`
+                    : teachingAttendanceUnmarked > 0
+                      ? `baru sebagian ditandai — ${['Hadir', 'Sakit', 'Izin', 'Alfa'].map((status) => `${teachingAttendanceCounts[status] || 0} ${status}`).join(', ')}, ${teachingAttendanceUnmarked} belum ditandai.`
+                      : `lengkap — ${['Hadir', 'Sakit', 'Izin', 'Alfa'].map((status) => `${teachingAttendanceCounts[status] || 0} ${status}`).join(', ')}.`}
+                <span className="mt-1 block text-xs opacity-80">Klik status yang sama sekali lagi untuk mengosongkan tanda. Siswa belum ditandai tidak akan tercatat saat disimpan.</span>
+              </div>
+              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800"><div className="block w-0 min-w-full max-w-full h-[60vh] overflow-x-auto overflow-y-scroll overscroll-contain touch-pan-x touch-pan-y [-webkit-overflow-scrolling:touch] md:h-auto md:overflow-visible"><table className="w-full min-w-0 text-left text-sm text-slate-600 dark:text-slate-300 md:min-w-[620px]"><thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-700/95"><tr><th className="px-5 py-4">Nama Siswa</th><th className="px-5 py-4">L/P</th><th className="px-5 py-4 text-center">Status Kehadiran</th></tr></thead><tbody>{classData.students.filter((student) => studentActiveOn(student, teachingAttendanceDate)).map((student) => { const status = teachingAttendanceMap[student.id]; return <tr key={student.id} className="border-t border-slate-100 dark:border-slate-700"><td className="px-5 py-3 font-medium">{student.name}{!status && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">Belum dicatat</span>}</td><td className="px-5 py-3 text-xs">{student.gender}</td><td className="px-5 py-3"><div className="flex min-w-max justify-center gap-2">{(['Hadir', 'Sakit', 'Izin', 'Alfa'] as const).map((option) => <button key={option} onClick={() => setTeachingAttendanceMap((current) => { const next = { ...current }; if (next[student.id] === option) delete next[student.id]; else next[student.id] = option; return next; })} className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${status === option ? option === 'Hadir' ? 'border-emerald-200 bg-emerald-100 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400' : option === 'Sakit' ? 'border-amber-200 bg-amber-100 text-amber-700 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-400' : option === 'Izin' ? 'border-blue-200 bg-blue-100 text-blue-700 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-400' : 'border-rose-200 bg-rose-100 text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-400' : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'}`}>{option}</button>)}</div></td></tr>; })}</tbody></table></div></div>
                <div className="flex justify-end scroll-mb-40"><button onClick={handleSaveTeachingAttendance} disabled={isSavingTeachingAttendance} className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-3 text-sm font-bold text-white transition-colors hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60 sm:w-auto"><Save className="h-5 w-5" /> {isSavingTeachingAttendance ? 'Menyimpan…' : 'Simpan Presensi'}</button></div>
             </div>
           )}

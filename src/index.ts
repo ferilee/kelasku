@@ -2855,6 +2855,143 @@ app.get('/api/student/attendance-history', async (c) => {
   }
 });
 
+
+// S2: beranda siswa "hari ini apa". Always resolved from the signed-in
+// student account; an explicit studentId/classId that is not the caller's
+// own is refused. Schedules/agenda/announcements are used as stored:
+// agenda free-text dates only count as "today" when they can be pinned to
+// today (ISO date, or "15 Des" day+month as in W4) — anything else stays
+// in its original place (tab Jadwal) and is never invented as today's.
+// Global announcements respect validUntil; teaching announcements have no
+// expiry field, so only the last 14 days are shown as still relevant.
+// Worship stays separate from daily attendance.
+app.get('/api/student/today', async (c) => {
+  try {
+    const authenticatedUser = getAuthenticatedUser(c);
+    if (!authenticatedUser || authenticatedUser.role !== 'student') {
+      return c.json({ error: 'Fitur ini hanya tersedia untuk akun siswa.' }, 403);
+    }
+    const requestedStudentId = c.req.query('studentId');
+    if (requestedStudentId !== undefined && Number(requestedStudentId) !== authenticatedUser.id) {
+      return c.json({ error: 'Kamu hanya dapat melihat berandamu sendiri.' }, 403);
+    }
+    const student = (await db.select().from(users).where(and(eq(users.id, authenticatedUser.id), eq(users.role, 'student'))).limit(1))[0];
+    if (!student) return c.json({ error: 'Data siswa tidak ditemukan.' }, 404);
+    const requestedClassId = c.req.query('classId');
+    if (requestedClassId !== undefined && Number(requestedClassId) !== student.classId) {
+      return c.json({ error: 'Kamu hanya dapat melihat data kelasmu sendiri.' }, 403);
+    }
+    const classRow = student.classId
+      ? (await db.select().from(classes).where(eq(classes.id, student.classId)).limit(1))[0]
+      : null;
+    const homeroom = classRow?.homeroomTeacherId
+      ? (await db.select({ name: users.name }).from(users).where(eq(users.id, classRow.homeroomTeacherId)).limit(1))[0]
+      : null;
+    const whatsappSetting = student.classId
+      ? (await db.select().from(pageSettings).where(eq(pageSettings.key, `homeroom_whatsapp_number:${student.classId}`)).limit(1))[0]
+      : null;
+    const homeroomWhatsapp = normalizePhone(whatsappSetting?.value || null);
+
+    const today = jakartaTodayString();
+    const dayName = DAY_NAMES[new Date(`${today}T12:00:00Z`).getUTCDay()];
+    const dateLabel = new Intl.DateTimeFormat('id-ID', { timeZone: JAKARTA_TIME_ZONE, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date());
+    const timeParts = new Intl.DateTimeFormat('en-GB', { timeZone: JAKARTA_TIME_ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
+    const nowMinutes = (Number(timeParts.find((part) => part.type === 'hour')?.value || '0') % 24) * 60
+      + Number(timeParts.find((part) => part.type === 'minute')?.value || '0');
+    const toMinutes = (value: string) => {
+      const match = /^(\d{1,2}):(\d{2})$/.exec((value || '').trim());
+      return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+    };
+
+    const scheduleRows = student.classId
+      ? (await db.select().from(schedules).where(and(eq(schedules.classId, student.classId), eq(schedules.day, dayName))))
+        .sort((a, b) => a.timeStart.localeCompare(b.timeStart))
+      : [];
+    let nextMarked = false;
+    const schedulesToday = scheduleRows.map((item) => {
+      const start = toMinutes(item.timeStart);
+      const end = toMinutes(item.timeEnd);
+      let state: 'selesai' | 'berlangsung' | 'berikutnya' | 'nanti' = 'nanti';
+      if (start !== null && end !== null && start <= nowMinutes && nowMinutes < end) state = 'berlangsung';
+      else if (end !== null && nowMinutes >= end) state = 'selesai';
+      else if (!nextMarked && start !== null && start > nowMinutes) { state = 'berikutnya'; nextMarked = true; }
+      return { id: item.id.toString(), subject: item.subject, timeStart: item.timeStart, timeEnd: item.timeEnd, teacherName: item.teacherName || '', color: item.color, state };
+    });
+
+    const monthShort = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'][Number(today.slice(5, 7)) - 1];
+    const agendaRows = await db.select().from(agenda);
+    const agendaToday = agendaRows.filter((item) => {
+      const raw = item.date.trim();
+      if (raw === today) return true;
+      const match = raw.match(/^(\d{1,2})\s+([A-Za-z]{3,})/);
+      return !!match && Number(match[1]) === Number(today.slice(8, 10)) && match[2].slice(0, 3).toLowerCase() === monthShort.toLowerCase();
+    }).map((item) => ({ id: item.id.toString(), date: item.date, title: item.title, type: item.type }));
+
+    const globalAnnouncements = (await db.select().from(announcements))
+      .filter((item) => !item.validUntil || !isValidDateString(item.validUntil) || item.validUntil >= today)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id - a.id)
+      .slice(0, 5)
+      .map((item) => ({ id: `sekolah-${item.id}`, source: 'sekolah' as const, type: item.type, text: item.text, validUntil: item.validUntil, teacherName: null as string | null, subjectName: null as string | null }));
+    const fourteenDaysAgo = Date.now() - 14 * 24 * 60 * 60 * 1000;
+    const teachingRows = student.classId
+      ? (await db.select().from(teachingAnnouncements).where(eq(teachingAnnouncements.classId, student.classId)))
+        .filter((item) => item.createdAt.getTime() >= fourteenDaysAgo)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id - a.id)
+        .slice(0, 5)
+      : [];
+    const teacherNames = new Map<number, string>();
+    const subjectNames = new Map<number, string>();
+    for (const item of teachingRows) {
+      if (!teacherNames.has(item.teacherId)) {
+        const row = (await db.select({ name: users.name }).from(users).where(eq(users.id, item.teacherId)).limit(1))[0];
+        teacherNames.set(item.teacherId, row?.name || 'Guru Pengajar');
+      }
+      if (!subjectNames.has(item.subjectId)) {
+        const row = (await db.select({ name: subjects.name }).from(subjects).where(eq(subjects.id, item.subjectId)).limit(1))[0];
+        subjectNames.set(item.subjectId, row?.name || 'Mata Pelajaran');
+      }
+    }
+    const classAnnouncements = teachingRows.map((item) => ({
+      id: `kelas-${item.id}`, source: 'kelas' as const, type: item.type, text: item.text,
+      validUntil: null as string | null,
+      teacherName: teacherNames.get(item.teacherId) || 'Guru Pengajar',
+      subjectName: subjectNames.get(item.subjectId) || 'Mata Pelajaran',
+    }));
+
+    const records = (await db.select().from(attendance).where(eq(attendance.userId, student.id)))
+      .filter((record) => record.date <= today && studentActiveOn(student, record.date));
+    const todayRecord = (type: string) => records.find((record) => record.date === today && record.type === type)?.status || null;
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const monthDaily = records.filter((record) => record.type === 'harian' && record.date >= monthStart);
+    const monthTotals = { Hadir: 0, Sakit: 0, Izin: 0, Alfa: 0, total: monthDaily.length };
+    for (const record of monthDaily) {
+      if (record.status === 'Hadir' || record.status === 'Sakit' || record.status === 'Izin' || record.status === 'Alfa') monthTotals[record.status]++;
+    }
+
+    return c.json({
+      today, dayName, dateLabel,
+      isWeekend: dayName === 'Minggu',
+      studentName: student.name,
+      className: classRow?.name || 'Belum berkelas',
+      homeroomName: homeroom?.name || null,
+      homeroomWhatsapp: homeroomWhatsapp && homeroomWhatsapp !== 'invalid' ? homeroomWhatsapp : null,
+      schedulesToday,
+      agendaToday,
+      announcements: [...classAnnouncements, ...globalAnnouncements],
+      todayStatus: {
+        harian: todayRecord('harian'),
+        worship: { dhuha: todayRecord('dhuha'), dzuhur: todayRecord('dzuhur'), jumat: student.gender === 'L' ? todayRecord('jumat') : null },
+      },
+      month: {
+        from: monthStart, totals: monthTotals,
+        attendancePercent: monthTotals.total ? Math.round((monthTotals.Hadir / monthTotals.total) * 100) : null,
+      },
+    });
+  } catch (err: any) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
 app.get('/api/teaching-attendance/summary', async (c) => {
   try {
     const month = c.req.query('month');

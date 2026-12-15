@@ -34,6 +34,15 @@ type StudentAttendanceHistory = {
   semester: AttendanceHistoryRange;
   worship: Array<{ type: string; Sholat: number; Berhalangan: number; Alfa: number; total: number }>;
 };
+type StudentToday = {
+  today: string; dayName: string; dateLabel: string; isWeekend: boolean;
+  studentName: string; className: string; homeroomName: string | null; homeroomWhatsapp: string | null;
+  schedulesToday: Array<{ id: string; subject: string; timeStart: string; timeEnd: string; teacherName: string; color: string; state: 'selesai' | 'berlangsung' | 'berikutnya' | 'nanti' }>;
+  agendaToday: Array<{ id: string; date: string; title: string; type: string }>;
+  announcements: Array<{ id: string; source: 'kelas' | 'sekolah'; type: string; text: string; validUntil: string | null; teacherName: string | null; subjectName: string | null }>;
+  todayStatus: { harian: string | null; worship: { dhuha: string | null; dzuhur: string | null; jumat: string | null } };
+  month: { from: string; totals: DailyAttendanceStats; attendancePercent: number | null };
+};
 type StudentProfile = {
   id: number;
   name: string;
@@ -119,6 +128,7 @@ const StudentDashboard = () => {
   const [studentProfile, setStudentProfile] = useState<StudentProfile | null>(null);
   const [attendanceSummary, setAttendanceSummary] = useState<StudentAttendanceSummary | null>(null);
   const [attendanceHistory, setAttendanceHistory] = useState<StudentAttendanceHistory | null>(null);
+  const [studentToday, setStudentToday] = useState<StudentToday | null>(null);
   const [isLoadingAttendance, setIsLoadingAttendance] = useState(true);
   const authenticatedStudent = studentProfile;
   const studentClassName = studentProfile?.className || selectedClass;
@@ -132,14 +142,16 @@ const StudentDashboard = () => {
     const loadStudentDashboard = async () => {
       setIsLoadingAttendance(true);
       try {
-        const [profileResponse, attendanceResponse, historyResponse] = await Promise.all([
+        const [profileResponse, attendanceResponse, historyResponse, todayResponse] = await Promise.all([
           fetch('/api/student/profile'),
           fetch('/api/student/attendance-summary'),
           fetch('/api/student/attendance-history'),
+          fetch('/api/student/today'),
         ]);
         if (profileResponse.ok) setStudentProfile(await profileResponse.json());
         if (attendanceResponse.ok) setAttendanceSummary(await attendanceResponse.json());
         if (historyResponse.ok) setAttendanceHistory(await historyResponse.json());
+        if (todayResponse.ok) setStudentToday(await todayResponse.json());
       } catch (error) {
         console.error('Error fetching student attendance:', error);
       } finally {
@@ -200,7 +212,8 @@ const StudentDashboard = () => {
     .sort((first, second) => first.timeStart.localeCompare(second.timeStart));
   const studentAchievements = (studentProfile?.achievements || []).filter((achievement) => achievement.studentId === dbStudentId);
   const nextSchedule = todaySchedules[0];
-  const attendancePercent = attendanceSummary?.monthly.total ? Math.round((attendanceSummary.monthly.Hadir / attendanceSummary.monthly.total) * 100) : null;
+  const monthTotals = attendanceHistory?.month.totals || studentToday?.month.totals || attendanceSummary?.monthly;
+  const attendancePercent = attendanceHistory?.month.attendancePercent ?? studentToday?.month.attendancePercent ?? (attendanceSummary?.monthly.total ? Math.round((attendanceSummary.monthly.Hadir / attendanceSummary.monthly.total) * 100) : null);
 
   const formatHistoryDate = (date: string) =>
     new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Jakarta' })
@@ -283,12 +296,13 @@ const StudentDashboard = () => {
                       <p className="text-xs font-extrabold uppercase tracking-wider text-blue-50">Beranda Siswa</p>
                       <h3 className="mt-1 text-2xl font-black sm:text-3xl">{getTimeGreeting()}, {authenticatedStudent?.name?.split(' ')[0] || 'Siswa'}!</h3>
                       <p className="mt-1 text-sm font-bold text-blue-50">{studentClassName} · {studentAcademicYear}</p>
+                      {studentToday?.dateLabel && <p className="mt-0.5 text-xs font-bold text-blue-100">{studentToday.dateLabel}</p>}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="flex items-center gap-2 rounded-full bg-white/20 px-4 py-2 text-xs font-bold backdrop-blur-sm">
                       <ClipboardCheck className="h-4 w-4" />
-                      Presensi hari ini: {isLoadingAttendance ? 'Memuat...' : attendanceStatusLabel(attendanceSummary?.todayStatus.harian || null)}
+                      Presensi hari ini: {isLoadingAttendance ? 'Memuat...' : attendanceStatusLabel(studentToday?.todayStatus.harian ?? attendanceSummary?.todayStatus.harian ?? null)}
                     </span>
                     <a href={SIMAK_URL} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-extrabold text-[#1668C4] shadow-lg shadow-blue-900/10 transition hover:bg-blue-50">
                       Buka SIMAK <ExternalLink className="h-4 w-4" aria-hidden="true" />
@@ -313,6 +327,87 @@ const StudentDashboard = () => {
                     ))}
                   </div>
                 ) : <div className="flex items-center gap-3 rounded-3xl border border-emerald-100/80 bg-white p-4 text-sm font-bold text-emerald-700 shadow-md shadow-blue-100/50 dark:border-emerald-900/40 dark:bg-slate-800 dark:text-emerald-300 dark:shadow-none"><span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-emerald-100 text-emerald-600 dark:bg-emerald-950/50"><CheckSquare className="h-5 w-5" /></span>Tidak ada hal mendesak. Semangat belajar hari ini!</div>}
+              </section>
+
+              <section className="rounded-3xl border border-blue-100/70 bg-white p-5 shadow-lg shadow-blue-100/60 dark:border-slate-700 dark:bg-slate-800 dark:shadow-none">
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <div><h3 className="font-extrabold text-slate-800 dark:text-slate-100">Jadwal hari ini{studentToday?.dayName ? ` · ${studentToday.dayName}` : ''}</h3><p className="mt-0.5 text-xs font-semibold text-slate-500 dark:text-slate-400">Pelajaran kelasmu hari ini, urut jamnya.</p></div>
+                  <button onClick={() => setActiveTab('schedule')} className="shrink-0 rounded-full bg-[#DCEBFD] px-3.5 py-1.5 text-xs font-extrabold text-[#1668C4] transition hover:bg-blue-100 dark:bg-blue-950/50 dark:text-blue-300">Jadwal lengkap</button>
+                </div>
+                {studentToday?.schedulesToday.length ? (
+                  <div className="space-y-2">
+                    {studentToday.schedulesToday.map((item) => (
+                      <div key={item.id} className={`flex items-center justify-between gap-3 rounded-2xl border px-3 py-2.5 ${item.state === 'berlangsung' ? 'border-blue-200 bg-[#EAF4FF] dark:border-blue-900/60 dark:bg-blue-950/30' : 'border-blue-50 bg-[#F8FCFF] dark:border-slate-700 dark:bg-slate-900/40'}`}>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-extrabold text-slate-800 dark:text-slate-100">{item.subject}</p>
+                          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">{item.timeStart}–{item.timeEnd}{item.teacherName ? ` · ${item.teacherName}` : ''}</p>
+                        </div>
+                        {item.state === 'berlangsung' && <span className="shrink-0 rounded-full bg-[#2F8CFF] px-2.5 py-1 text-[11px] font-extrabold text-white">Sedang berjalan</span>}
+                        {item.state === 'berikutnya' && <span className="shrink-0 rounded-full bg-[#FFE9D6] px-2.5 py-1 text-[11px] font-extrabold text-[#D96C1E] dark:bg-orange-950/50 dark:text-orange-300">Berikutnya</span>}
+                        {item.state === 'selesai' && <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-extrabold text-slate-500 dark:bg-slate-700 dark:text-slate-300">Selesai</span>}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="flex items-center gap-2 text-sm font-bold text-slate-600 dark:text-slate-300"><Calendar className="h-4 w-4 shrink-0 text-[#2F8CFF]" />{studentToday?.isWeekend ? 'Hari ini akhir pekan — tidak ada jadwal pelajaran. Selamat beristirahat!' : 'Tidak ada jadwal pelajaran tercatat untuk hari ini. Kalau menurutmu seharusnya ada, tanyakan ke wali kelas ya.'}</p>
+                )}
+              </section>
+
+              <section className="rounded-3xl border border-blue-100/70 bg-white p-5 shadow-lg shadow-blue-100/60 dark:border-slate-700 dark:bg-slate-800 dark:shadow-none">
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <div><h3 className="font-extrabold text-slate-800 dark:text-slate-100">Agenda &amp; pengumuman</h3><p className="mt-0.5 text-xs font-semibold text-slate-500 dark:text-slate-400">Yang berlaku untuk kelasmu saat ini.</p></div>
+                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#FFE9D6] text-[#FF8A3D] dark:bg-orange-950/40"><Bell className="h-5 w-5" /></span>
+                </div>
+                {(studentToday?.agendaToday.length || studentToday?.announcements.length) ? (
+                  <div className="space-y-2">
+                    {studentToday.agendaToday.map((item) => (
+                      <div key={`agenda-${item.id}`} className="flex items-start gap-3 rounded-2xl border border-orange-100/80 bg-[#FFF8F1] px-3 py-2.5 dark:border-orange-900/40 dark:bg-orange-950/20">
+                        <CalendarDays className="mt-0.5 h-4 w-4 shrink-0 text-[#FF8A3D]" />
+                        <div className="min-w-0"><p className="text-sm font-extrabold text-slate-800 dark:text-slate-100">{item.title}</p><p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Agenda hari ini · {item.type}</p></div>
+                      </div>
+                    ))}
+                    {studentToday.announcements.map((item) => (
+                      <div key={item.id} className="flex items-start gap-3 rounded-2xl border border-blue-50 bg-[#F8FCFF] px-3 py-2.5 dark:border-slate-700 dark:bg-slate-900/40">
+                        <Bell className="mt-0.5 h-4 w-4 shrink-0 text-[#2F8CFF]" />
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold leading-relaxed text-slate-700 dark:text-slate-200">{item.text}</p>
+                          <p className="mt-0.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">{item.source === 'kelas' ? `Pengumuman kelas${item.subjectName ? ` · ${item.subjectName}` : ''}${item.teacherName ? ` · ${item.teacherName}` : ''}` : 'Pengumuman sekolah'}{item.validUntil ? ` · berlaku sampai ${formatHistoryDate(item.validUntil)}` : ''}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm font-bold text-slate-600 dark:text-slate-300">Belum ada agenda hari ini dan belum ada pengumuman yang berlaku. Kalau ada info baru dari sekolah atau gurumu, akan tampil di sini.</p>
+                )}
+              </section>
+
+              <section>
+                <h3 className="mb-3 text-lg font-extrabold text-slate-800 dark:text-slate-100">Pintu cepat</h3>
+                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                  <button onClick={() => setActiveTab('belajar')} className="rounded-3xl border border-blue-100/70 bg-white p-4 text-left shadow-lg shadow-blue-100/60 transition hover:-translate-y-0.5 dark:border-slate-700 dark:bg-slate-800 dark:shadow-none">
+                    <span className="grid h-11 w-11 place-items-center rounded-full bg-[#DCEBFD] text-[#2F8CFF] dark:bg-blue-950/50"><BookOpen className="h-5 w-5" /></span>
+                    <p className="mt-3 text-sm font-black text-slate-800 dark:text-slate-100">Belajar</p><p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Materi &amp; tugas di SIMAK</p>
+                  </button>
+                  {leaveWhatsappUrl ? (
+                    <a href={leaveWhatsappUrl} target="_blank" rel="noreferrer" className="rounded-3xl border border-emerald-100/80 bg-white p-4 text-left shadow-lg shadow-blue-100/60 transition hover:-translate-y-0.5 dark:border-emerald-900/40 dark:bg-slate-800 dark:shadow-none">
+                      <span className="grid h-11 w-11 place-items-center rounded-full bg-[#E4F8EE] text-[#22A35E] dark:bg-emerald-950/50"><MessageCircle className="h-5 w-5" /></span>
+                      <p className="mt-3 text-sm font-black text-slate-800 dark:text-slate-100">Berkabar izin</p><p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Tidak bisa masuk? Kabari wali kelas</p>
+                    </a>
+                  ) : (
+                    <button onClick={() => setActiveTab('presensi')} className="rounded-3xl border border-blue-100/70 bg-white p-4 text-left shadow-lg shadow-blue-100/60 transition hover:-translate-y-0.5 dark:border-slate-700 dark:bg-slate-800 dark:shadow-none">
+                      <span className="grid h-11 w-11 place-items-center rounded-full bg-[#E4F8EE] text-[#22A35E] dark:bg-emerald-950/50"><MessageCircle className="h-5 w-5" /></span>
+                      <p className="mt-3 text-sm font-black text-slate-800 dark:text-slate-100">Berkabar izin</p><p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Lihat cara berkabar ke wali kelas</p>
+                    </button>
+                  )}
+                  <button onClick={() => setActiveTab('schedule')} className="rounded-3xl border border-blue-100/70 bg-white p-4 text-left shadow-lg shadow-blue-100/60 transition hover:-translate-y-0.5 dark:border-slate-700 dark:bg-slate-800 dark:shadow-none">
+                    <span className="grid h-11 w-11 place-items-center rounded-full bg-[#EFEAFE] text-[#8B7CF6] dark:bg-violet-950/50"><Calendar className="h-5 w-5" /></span>
+                    <p className="mt-3 text-sm font-black text-slate-800 dark:text-slate-100">Jadwal lengkap</p><p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Jadwal seminggu &amp; agenda</p>
+                  </button>
+                  <button onClick={openBehaviorDetails} className="rounded-3xl border border-blue-100/70 bg-white p-4 text-left shadow-lg shadow-blue-100/60 transition hover:-translate-y-0.5 dark:border-slate-700 dark:bg-slate-800 dark:shadow-none">
+                    <span className="grid h-11 w-11 place-items-center rounded-full bg-[#FFF3D6] text-[#E8A100] dark:bg-amber-950/50 dark:text-amber-400"><Award className="h-5 w-5" /></span>
+                    <p className="mt-3 text-sm font-black text-slate-800 dark:text-slate-100">Sikap &amp; Prestasi</p><p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Skor sikap dan prestasimu</p>
+                  </button>
+                </div>
               </section>
 
               {isSchoolDay && subjectAttendance.length > 0 && (
@@ -346,7 +441,7 @@ const StudentDashboard = () => {
                 </button>
                 <button onClick={() => setActiveTab('presensi')} className="rounded-3xl border border-blue-100/70 bg-white p-5 text-left shadow-lg shadow-blue-100/60 transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-blue-100 dark:border-slate-700 dark:bg-slate-800 dark:shadow-none">
                   <div className="flex items-center justify-between"><span className="grid h-11 w-11 place-items-center rounded-full bg-[#FFE3EE] text-[#E14E8C] dark:bg-rose-950/50"><CalendarX className="h-5 w-5" /></span><span className="rounded-full bg-[#FFE3EE] px-2.5 py-1 text-[11px] font-extrabold text-rose-600 dark:bg-rose-950/50 dark:text-rose-300">Bulan ini</span></div>
-                  <p className="mt-4 text-3xl font-black text-slate-800 dark:text-slate-100">{(attendanceSummary?.monthly.Sakit ?? 0) + (attendanceSummary?.monthly.Izin ?? 0) + (attendanceSummary?.monthly.Alfa ?? 0)} <span className="text-sm font-extrabold text-slate-400">hari</span></p><p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Ketidakhadiran</p><p className="mt-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">Alpa {attendanceSummary?.monthly.Alfa ?? 0} · Sakit {attendanceSummary?.monthly.Sakit ?? 0} · Izin {attendanceSummary?.monthly.Izin ?? 0}</p><p className="mt-2 text-[11px] font-extrabold text-[#2F8CFF]">Lihat riwayat &amp; berkabar izin →</p>
+                  <p className="mt-4 text-3xl font-black text-slate-800 dark:text-slate-100">{(monthTotals?.Sakit ?? 0) + (monthTotals?.Izin ?? 0) + (monthTotals?.Alfa ?? 0)} <span className="text-sm font-extrabold text-slate-400">hari</span></p><p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Ketidakhadiran</p><p className="mt-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">Alpa {monthTotals?.Alfa ?? 0} · Sakit {monthTotals?.Sakit ?? 0} · Izin {monthTotals?.Izin ?? 0}</p><p className="mt-2 text-[11px] font-extrabold text-[#2F8CFF]">Lihat riwayat &amp; berkabar izin →</p>
                 </button>
               </section>
 
@@ -361,7 +456,7 @@ const StudentDashboard = () => {
                     <AttendanceRing percent={attendancePercent} />
                     <div className="min-w-0">
                       <p className="text-sm font-extrabold text-slate-800 dark:text-slate-100">Kehadiran</p>
-                      <p className="mt-1 text-xs font-semibold leading-relaxed text-slate-500 dark:text-slate-400">{attendanceSummary?.monthly.total ? `Hadir ${attendanceSummary.monthly.Hadir} dari ${attendanceSummary.monthly.total} hari bulan ini` : 'Belum ada data bulan ini'}</p>
+                      <p className="mt-1 text-xs font-semibold leading-relaxed text-slate-500 dark:text-slate-400">{monthTotals?.total ? `Hadir ${monthTotals.Hadir} dari ${monthTotals.total} hari tercatat bulan ini` : 'Belum ada catatan presensi bulan ini'}</p>
                     </div>
                   </div>
                   <button onClick={openBehaviorDetails} className="flex items-center gap-4 rounded-3xl border border-blue-100/70 bg-white p-5 text-left shadow-lg shadow-blue-100/60 transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-blue-100 dark:border-slate-700 dark:bg-slate-800 dark:shadow-none">

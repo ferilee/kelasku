@@ -3,7 +3,7 @@ import { serveStatic } from 'hono/bun';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { db } from './server/db';
 import { announcements, teachingAnnouncements, agenda, quotes, users, attendance, grades, subjects, classOfficers, assignments, assignmentClasses, submissions, schedules, attendanceReminderExceptions, scheduleChangeRequests, teachingJournals, behaviorRecords, achievements, pageSettings, galleryItems, classes, teachingAssignments, userRoles, studentCases, caseUpdates, studentActivitySessions, studentActivityLogs, studentLearningProfiles, studentLearningObservations, studentLearningCheckpoints, studentLearningInterventions, studentLearningInterventionMembers, studentLearningInterventionEvaluations, studentLoginEvents, ruasLinkAttempts } from './server/db/schema';
-import { eq, and, like, isNull, isNotNull, inArray, lt, gte, ne, desc } from 'drizzle-orm';
+import { eq, and, like, isNull, isNotNull, inArray, lt, lte, gte, ne, desc } from 'drizzle-orm';
 import { deleteObject, getStorageErrorCode, isRustFsReference, MAX_ASSIGNMENT_FILE_SIZE, MAX_SUBMISSION_FILE_SIZE, readObject, storageErrorResponse, uploadPdf } from './server/storage';
 
 const app = new Hono();
@@ -340,6 +340,16 @@ function studentActiveInMonth(student: StudentStatusFields, month: string): bool
   const effective = student.statusEffectiveDate;
   if (effective && isValidDateString(effective)) return effective > `${month}-01`;
   return month < jakartaTodayString().slice(0, 7);
+}
+
+// W3: same membership rule for an arbitrary recap range — the student is
+// included when they were a class member on at least one day of the range,
+// so pre-effective history still recaps and later ranges drop them.
+function studentActiveInRange(student: StudentStatusFields, from: string, to: string): boolean {
+  if (student.status === 'Aktif') return true;
+  const effective = student.statusEffectiveDate;
+  if (effective && isValidDateString(effective)) return effective > from;
+  return from < jakartaTodayString() && to >= from;
 }
 
 // Validates the status payload shared by create/update/deactivate.
@@ -2628,36 +2638,87 @@ app.get('/api/teaching-attendance/summary', async (c) => {
   } catch (err: any) { return c.json({ error: err.message }, 500); }
 });
 
-// Get monthly attendance summary
+// Get attendance summary for one month (?month=YYYY-MM, legacy array shape)
+// or for a free range (?from=YYYY-MM-DD&to=YYYY-MM-DD, W3 object shape with
+// per-student alfa pattern). W3 definitions:
+// - "Hari tercatat" = a date in the range with at least one recorded
+//   presensi harian row in the class. Days without any record (weekends,
+//   holidays, days never filled in — the W2 "belum dicatat" state) count
+//   neither as Hadir nor as Alfa and never enter any denominator.
+// - Persen hadir per student = Hadir / that student's own recorded harian
+//   days in the range (null when they have none).
+// - Alpha berurutan terpanjang counts consecutive CLASS recorded days on
+//   which the student was Alfa, while they were still a class member.
+//   Weekends/holidays/unrecorded days are skipped and do not break the
+//   run; a recorded day with another status — or with no row for this
+//   student (partially marked day) — breaks it.
+// - Pola hari counts Alfa per weekday Senin–Sabtu. Ibadah (dhuha/dzuhur/
+//   jumat) keeps its own buckets and never enters the harian pattern.
 app.get('/api/attendance/summary', async (c) => {
   try {
     const month = c.req.query('month'); // Expecting 'YYYY-MM'
+    const fromParam = c.req.query('from');
+    const toParam = c.req.query('to');
     const classId = Number(c.req.query('classId'));
-    if (!month || !Number.isInteger(classId)) {
-      return c.json({ error: 'Missing month parameter' }, 400);
+    if (!Number.isInteger(classId)) {
+      return c.json({ error: 'Missing classId' }, 400);
     }
-    
+    const rangeMode = Boolean(fromParam || toParam);
+    let from = '';
+    let to = '';
+    if (rangeMode) {
+      if (!isValidDateString(fromParam) || !isValidDateString(toParam)) {
+        return c.json({ error: 'Rentang tanggal harus valid (YYYY-MM-DD).' }, 400);
+      }
+      from = fromParam;
+      to = toParam;
+      if (from > to) return c.json({ error: 'Tanggal awal rentang tidak boleh sesudah tanggal akhir.' }, 400);
+      const spanDays = Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86_400_000) + 1;
+      if (spanDays > 366) return c.json({ error: 'Rentang rekap maksimal 366 hari.' }, 400);
+    } else {
+      if (!month || !/^\d{4}-\d{2}$/.test(month)) {
+        return c.json({ error: 'Missing month parameter' }, 400);
+      }
+      const [year, monthNumber] = month.split('-').map(Number);
+      from = `${month}-01`;
+      to = `${month}-${String(new Date(Date.UTC(year, monthNumber, 0)).getUTCDate()).padStart(2, '0')}`;
+    }
+
     // Fetch all students; W1 keeps those who were class members during
-    // this month so pre-effective history still recaps, and drops those
-    // who had already left before the month began.
+    // the period so pre-effective history still recaps, and drops those
+    // who had already left before the period began.
     const allStudents = await db.select().from(users).where(and(eq(users.role, 'student'), eq(users.classId, classId)));
-    const studentsList = allStudents.filter((student) => studentActiveInMonth(student, month));
+    const studentsList = rangeMode
+      ? allStudents.filter((student) => studentActiveInRange(student, from, to))
+      : allStudents.filter((student) => studentActiveInMonth(student, month!));
     const studentById = new Map(allStudents.map((student) => [student.id, student]));
 
-    // Fetch all attendance records for this month, counting only rows from
+    // Fetch attendance records in the period, counting only rows from
     // days the student was still a class member.
     const studentIds = studentsList.map((student) => student.id);
-    const records = (studentIds.length ? await db.select().from(attendance).where(and(like(attendance.date, `${month}-%`), inArray(attendance.userId, studentIds))) : [])
-      .filter((record) => studentActiveOn(studentById.get(record.userId)!, record.date));
-    
+    const records = (studentIds.length ? await db.select().from(attendance).where(and(
+      gte(attendance.date, from), lte(attendance.date, to), inArray(attendance.userId, studentIds),
+    )) : []).filter((record) => studentActiveOn(studentById.get(record.userId)!, record.date));
+
+    // Class recorded days: dates with at least one presensi harian row.
+    const recordedDates = [...new Set(records.filter((r) => r.type === 'harian').map((r) => r.date))].sort();
+    const monthsInRange: string[] = [];
+    for (let cursor = from.slice(0, 7); cursor <= to.slice(0, 7);) {
+      monthsInRange.push(cursor);
+      const [y, m] = cursor.split('-').map(Number);
+      const next = new Date(Date.UTC(y, m, 1));
+      cursor = `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}`;
+    }
+    const WEEKDAY_KEYS = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'] as const;
+
     const summary = studentsList.map(s => {
       const studentRecords = records.filter(r => r.userId === s.id);
-      
+
       const harian = { Hadir: 0, Sakit: 0, Izin: 0, Alfa: 0, total: 0 };
       const dhuha = { Berjamaah: 0, Munfarid: 0, Berhalangan: 0, Alfa: 0, total: 0 };
       const dzuhur = { Berjamaah: 0, Munfarid: 0, Berhalangan: 0, Alfa: 0, total: 0 };
       const jumat = { Berjamaah: 0, Munfarid: 0, Berhalangan: 0, Alfa: 0, total: 0 };
-      
+
       studentRecords.forEach(r => {
         if (r.type === 'harian') {
           if (r.status === 'Hadir') harian.Hadir++;
@@ -2685,11 +2746,40 @@ app.get('/api/attendance/summary', async (c) => {
           jumat.total++;
         }
       });
-      
+
+      // W3 alfa pattern from presensi harian only, deduplicated per date.
+      const harianByDate = new Map<string, string>();
+      studentRecords.filter((r) => r.type === 'harian').forEach((r) => harianByDate.set(r.date, r.status));
+      const alfaDates = [...harianByDate.entries()].filter(([, status]) => status === 'Alfa').map(([date]) => date).sort();
+      let longestAlfaStreak = 0;
+      let currentStreak = 0;
+      recordedDates.forEach((date) => {
+        if (!studentActiveOn(s, date)) { currentStreak = 0; return; }
+        if (harianByDate.get(date) === 'Alfa') {
+          currentStreak++;
+          longestAlfaStreak = Math.max(longestAlfaStreak, currentStreak);
+        } else {
+          currentStreak = 0;
+        }
+      });
+      const alfaByWeekday: Record<string, number> = Object.fromEntries(WEEKDAY_KEYS.map((day) => [day, 0]));
+      alfaDates.forEach((date) => {
+        const weekday = new Date(`${date}T12:00:00Z`).getUTCDay(); // 0 Minggu … 6 Sabtu
+        if (weekday >= 1 && weekday <= 6) alfaByWeekday[WEEKDAY_KEYS[weekday - 1]]++;
+      });
+      const monthlyTrend = monthsInRange.map((trendMonth) => ({
+        month: trendMonth,
+        alfa: alfaDates.filter((date) => date.startsWith(`${trendMonth}-`)).length,
+        recordedDays: [...harianByDate.keys()].filter((date) => date.startsWith(`${trendMonth}-`)).length,
+      }));
+
       return {
         studentId: s.id.toString(),
         name: s.name,
         gender: s.gender,
+        status: s.status,
+        statusReason: s.statusReason,
+        statusEffectiveDate: s.statusEffectiveDate,
         attendanceByDate: studentRecords.reduce<Record<string, Record<string, string>>>((byDate, record) => {
           byDate[record.date] ??= {};
           byDate[record.date][record.type] = record.status;
@@ -2698,11 +2788,29 @@ app.get('/api/attendance/summary', async (c) => {
         harian,
         dhuha,
         dzuhur,
-        jumat
+        jumat,
+        polaAlfa: {
+          recordedDays: harian.total,
+          attendancePercent: harian.total > 0 ? Math.round((harian.Hadir / harian.total) * 1000) / 10 : null,
+          alfaDates,
+          lastAlfaDate: alfaDates.length ? alfaDates[alfaDates.length - 1] : null,
+          longestAlfaStreak,
+          alfaByWeekday,
+          monthlyTrend,
+        },
       };
     });
-    
-    return c.json(summary);
+
+    if (!rangeMode) return c.json(summary);
+    summary.sort((a, b) => b.harian.Alfa - a.harian.Alfa || a.name.localeCompare(b.name, 'id'));
+    return c.json({
+      from,
+      to,
+      recordedDays: recordedDates.length,
+      recordedDates,
+      totalStudents: allStudents.filter((student) => student.status === 'Aktif').length,
+      students: summary,
+    });
   } catch (err: any) {
     return c.json({ error: err.message }, 500);
   }

@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { BookOpen, Users, Calendar, ExternalLink, CheckSquare, Settings, LayoutDashboard, Plus, Trash2, Save, Megaphone, Upload, Edit2, Key, X, Download, Ban, FileText, Printer, FileSpreadsheet, Search, Clock, CalendarDays, Award, Menu, ImageIcon, Thermometer, ShieldAlert, AlertTriangle, MessageSquare, Activity, RefreshCw, Bell } from 'lucide-react';
+import { Fragment, useState, useEffect, useCallback, useRef } from 'react';
+import { BookOpen, Users, Calendar, ExternalLink, CheckSquare, Settings, LayoutDashboard, Plus, Trash2, Save, Megaphone, Upload, Edit2, Key, X, Download, Ban, FileText, Printer, FileSpreadsheet, Search, Clock, CalendarDays, Award, Menu, ImageIcon, Thermometer, ShieldAlert, AlertTriangle, MessageSquare, Activity, RefreshCw, Bell, ChevronDown } from 'lucide-react';
 import { useClassData, Student } from './ClassContext';
 import { formatAnnouncementDate, isAnnouncementExpired } from './announcementDate';
 import { useNotifications } from './NotificationCenter';
@@ -51,6 +51,29 @@ function escapePrintHtml(value: string | null | undefined) {
 function localDateValue() {
   const date = new Date();
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+// W3 rekap pola alpha helpers.
+const REPORT_MONTH_NAMES = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+const REPORT_WEEKDAYS = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'] as const;
+
+function formatReportDate(value: string | null | undefined): string {
+  if (!value) return '-';
+  const [year, month, day] = value.split('-').map(Number);
+  if (!year || !month || !day) return value;
+  return `${day} ${REPORT_MONTH_NAMES[month - 1]} ${year}`;
+}
+
+function formatReportMonth(value: string): string {
+  const [year, month] = value.split('-').map(Number);
+  return month ? `${REPORT_MONTH_NAMES[month - 1]} ${year}` : value;
+}
+
+function reportRangePreset(preset: 'bulan-ini' | 'tiga-bulan'): { from: string; to: string } {
+  const today = getJakartaDateValue();
+  const [year, month] = today.split('-').map(Number);
+  const start = preset === 'bulan-ini' ? new Date(Date.UTC(year, month - 1, 1)) : new Date(Date.UTC(year, month - 3, 1));
+  return { from: start.toISOString().slice(0, 10), to: today };
 }
 
 // W1 status siswa bermakna, mirroring the server rule: the effective date
@@ -913,10 +936,13 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
   });
   const [showMobileMoreMenu, setShowMobileMoreMenu] = useState(false);
 
-  const [selectedMonth, setSelectedMonth] = useState(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-  });
+  // W3: rekap presensi rentang bebas; bawaan bulan berjalan (1 s.d. hari ini).
+  const [reportPreset, setReportPreset] = useState<'bulan-ini' | 'tiga-bulan' | 'bebas'>('bulan-ini');
+  const [reportFrom, setReportFrom] = useState(() => reportRangePreset('bulan-ini').from);
+  const [reportTo, setReportTo] = useState(() => reportRangePreset('bulan-ini').to);
+  const [reportMeta, setReportMeta] = useState<{ from: string; to: string; recordedDays: number; totalStudents: number } | null>(null);
+  const [reportSort, setReportSort] = useState<'alfa' | 'nama' | 'hadir' | 'sakit' | 'izin' | 'persen'>('alfa');
+  const [expandedReportStudent, setExpandedReportStudent] = useState<string | null>(null);
   const [reportData, setReportData] = useState<any[]>([]);
   const [isLoadingReport, setIsLoadingReport] = useState(false);
   const [reportCategory, setReportCategory] = useState<'attendance' | 'grades' | 'behavior'>(() => readWizardUrlNav()?.nav.reportCategory ?? 'attendance');
@@ -1133,18 +1159,23 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
   const fetchReportData = useCallback(async () => {
     setIsLoadingReport(true);
     try {
-      if (!classData.classId) return;
-      const res = await fetch(`/api/attendance/summary?month=${selectedMonth}&classId=${classData.classId}`);
+      if (!classData.classId || !reportFrom || !reportTo || reportFrom > reportTo) {
+        setReportData([]);
+        setReportMeta(null);
+        return;
+      }
+      const res = await fetch(`/api/attendance/summary?from=${reportFrom}&to=${reportTo}&classId=${classData.classId}`);
       if (res.ok) {
         const json = await res.json();
-        setReportData(json);
+        setReportData(Array.isArray(json) ? json : json.students || []);
+        setReportMeta(Array.isArray(json) ? null : { from: json.from, to: json.to, recordedDays: json.recordedDays, totalStudents: json.totalStudents });
       }
     } catch (err) {
       console.error('Error fetching report:', err);
     } finally {
       setIsLoadingReport(false);
     }
-  }, [selectedMonth, classData.classId]);
+  }, [reportFrom, reportTo, classData.classId]);
 
   useEffect(() => {
     if (activeTab === 'reports' && reportCategory === 'attendance') {
@@ -1362,6 +1393,15 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
     const summary = reportSubTab === 'harian' ? row.harian : reportSubTab === 'dhuha' ? row.dhuha : reportSubTab === 'dzuhur' ? row.dzuhur : row.jumat;
     const matchAlfa = reportAlfaFilter === 'all' || (reportAlfaFilter === 'alfa-only' ? summary.Alfa > 0 : summary.Alfa === 0);
     return matchSearch && matchGender && matchFriday && matchAlfa;
+  }).sort((a, b) => {
+    // W3: bawaan alpha terbanyak; kolom utama lain bisa dipilih di kepala tabel.
+    const summaryOf = (row: any) => reportSubTab === 'harian' ? row.harian : reportSubTab === 'dhuha' ? row.dhuha : reportSubTab === 'dzuhur' ? row.dzuhur : row.jumat;
+    if (reportSort === 'nama') return a.name.localeCompare(b.name, 'id');
+    if (reportSort === 'persen') return (a.polaAlfa?.attendancePercent ?? -1) - (b.polaAlfa?.attendancePercent ?? -1) || b.harian.Alfa - a.harian.Alfa;
+    if (reportSort === 'hadir') return b.harian.Hadir - a.harian.Hadir || b.harian.Alfa - a.harian.Alfa;
+    if (reportSort === 'sakit') return b.harian.Sakit - a.harian.Sakit || b.harian.Alfa - a.harian.Alfa;
+    if (reportSort === 'izin') return b.harian.Izin - a.harian.Izin || b.harian.Alfa - a.harian.Alfa;
+    return summaryOf(b).Alfa - summaryOf(a).Alfa || a.name.localeCompare(b.name, 'id');
   });
 
   const handleExportCSV = () => {
@@ -1370,9 +1410,14 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
     let csvContent = "data:text/csv;charset=utf-8,";
     
     if (reportSubTab === 'harian') {
-      csvContent += "No,Nama,L/P,Hadir (H),Sakit (S),Izin (I),Alfa (A)\n";
+      // W3: ekspor memakai angka pola yang sama dengan layar.
+      csvContent += "No,Nama,L/P,Hadir (H),Sakit (S),Izin (I),Alfa (A),Hari Tercatat,Persen Hadir,Alfa Terakhir,Alfa Berurutan Terpanjang,Alfa Senin,Alfa Selasa,Alfa Rabu,Alfa Kamis,Alfa Jumat,Alfa Sabtu,Tren Alfa Bulanan,Tanggal Alfa\n";
       printableRows.forEach((row, index) => {
-        csvContent += `${index + 1},"${row.name}",${row.gender},${row.harian.Hadir},${row.harian.Sakit},${row.harian.Izin},${row.harian.Alfa}\n`;
+        const pola = row.polaAlfa || {};
+        const weekday = pola.alfaByWeekday || {};
+        const trend = (pola.monthlyTrend || []).map((item: any) => `${item.month}:${item.alfa}`).join('; ');
+        const alfaDates = (pola.alfaDates || []).join('; ');
+        csvContent += `${index + 1},"${row.name}",${row.gender},${row.harian.Hadir},${row.harian.Sakit},${row.harian.Izin},${row.harian.Alfa},${pola.recordedDays ?? row.harian.total},${pola.attendancePercent ?? ''},${pola.lastAlfaDate || ''},${pola.longestAlfaStreak ?? 0},${weekday.Senin || 0},${weekday.Selasa || 0},${weekday.Rabu || 0},${weekday.Kamis || 0},${weekday.Jumat || 0},${weekday.Sabtu || 0},"${trend}","${alfaDates}"\n`;
       });
     } else if (reportSubTab === 'dhuha') {
       csvContent += "No,Nama,L/P,Sholat (S),Berhalangan (BH),Alfa (A)\n";
@@ -1390,7 +1435,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement("a");
     link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `Laporan_Presensi_${reportSubTab.toUpperCase()}_${classData.selectedClass}_${selectedMonth}.csv`);
+    link.setAttribute("download", `Laporan_Presensi_${reportSubTab.toUpperCase()}_${classData.selectedClass}_${reportFrom}_sd_${reportTo}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1401,12 +1446,8 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
     const printableRows = getReportRowsForExport();
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
-    const monthNames = [
-      "Januari", "Februari", "Maret", "April", "Mei", "Juni", 
-      "Juli", "Agustus", "September", "Oktober", "November", "Desember"
-    ];
-    const [year, month] = selectedMonth.split('-');
-    const formattedMonth = `${monthNames[parseInt(month) - 1]} ${year}`;
+    // W3: PDF memakai rentang dan angka pola yang sama dengan layar.
+    const formattedMonth = `${formatReportDate(reportFrom)} s.d. ${formatReportDate(reportTo)}`;
     
     const titleText = reportSubTab === 'harian' 
       ? 'LAPORAN PRESENSI HARIAN SISWA' 
@@ -1414,13 +1455,13 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
         ? 'LAPORAN PRESENSI SHOLAT DHUHA SISWA'
         : reportSubTab === 'dzuhur' ? 'LAPORAN PRESENSI SHOLAT DZUHUR SISWA' : 'LAPORAN PRESENSI SHOLAT JUMAT SISWA';
 
-    const daysInMonth = new Date(Number(year), Number(month), 0).getDate();
-    const dateColumns = Array.from({ length: daysInMonth }, (_, index) => index + 1)
-      .map((day) => {
-        const label = String(day).padStart(2, '0');
-        return { label, date: `${selectedMonth}-${label}` };
-      })
-      .filter(({ date }) => printableRows.some((row) => Boolean(row.attendanceByDate?.[date]?.[reportSubTab])));
+    const recordedReportDates = [...new Set(printableRows.flatMap((row) => Object.keys(row.attendanceByDate || {}).filter((date) => row.attendanceByDate[date]?.[reportSubTab])))].sort();
+    // Grid per tanggal hanya untuk rentang pendek; rentang panjang memakai
+    // tabel ringkasan + pola alpha agar tetap terbaca di A4.
+    const showDateGrid = recordedReportDates.length <= 31;
+    const dateColumns = showDateGrid
+      ? recordedReportDates.map((date) => ({ label: date.slice(8, 10), date }))
+      : [];
     const isPrayerReport = reportSubTab !== 'harian';
     const statusCodes: Record<string, string> = {
       Hadir: '✓',
@@ -1436,7 +1477,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
       ? '✓ = Hadir &nbsp;&nbsp; S = Sakit &nbsp;&nbsp; I = Izin &nbsp;&nbsp; A = Alfa &nbsp;&nbsp; Jml = S + I + A'
       : '✓ = Sholat (Berjamaah/Munfarid) &nbsp;&nbsp; H = Halangan &nbsp;&nbsp; A = Alfa';
     const summaryColumns = reportSubTab === 'harian'
-      ? ['S', 'I', 'A', 'Jml']
+      ? (showDateGrid ? ['S', 'I', 'A', 'Jml'] : ['H', 'S', 'I', 'A', '% Hadir', 'Alfa Terakhir', 'Berurutan'])
       : ['H', 'A'];
     const maxDailyAbsence = reportSubTab === 'harian'
       ? Math.max(0, ...printableRows.map((row) => row.harian.Sakit + row.harian.Izin + row.harian.Alfa))
@@ -1462,21 +1503,27 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
         .map((statusCode) => `<td class="status ${statusCode === 'A' ? 'alfa' : ''}">${statusCode}</td>`)
         .join('');
       const attendanceSummary = reportSubTab === 'harian' ? row.harian : reportSubTab === 'dhuha' ? row.dhuha : reportSubTab === 'dzuhur' ? row.dzuhur : row.jumat;
-      const summaryCounts: Record<string, number> = reportSubTab === 'harian'
-        ? { S: attendanceSummary.Sakit, I: attendanceSummary.Izin, A: attendanceSummary.Alfa, Jml: attendanceSummary.Sakit + attendanceSummary.Izin + attendanceSummary.Alfa }
+      const summaryCounts: Record<string, number | string> = reportSubTab === 'harian'
+        ? {
+            H: attendanceSummary.Hadir, S: attendanceSummary.Sakit, I: attendanceSummary.Izin, A: attendanceSummary.Alfa,
+            Jml: attendanceSummary.Sakit + attendanceSummary.Izin + attendanceSummary.Alfa,
+            '% Hadir': row.polaAlfa?.attendancePercent == null ? '-' : `${String(row.polaAlfa.attendancePercent).replace('.', ',')}%`,
+            'Alfa Terakhir': formatReportDate(row.polaAlfa?.lastAlfaDate),
+            Berurutan: row.polaAlfa?.longestAlfaStreak ?? 0,
+          }
         : { H: getSholatCount(attendanceSummary), A: attendanceSummary.Alfa };
-      if (reportSubTab === 'harian' && (summaryCounts.S > 3 || summaryCounts.I > 3 || summaryCounts.A > 3)) {
-        studentsNeedingAttention.push({ name: row.name, sakit: summaryCounts.S, izin: summaryCounts.I, alfa: summaryCounts.A });
+      if (reportSubTab === 'harian' && (Number(summaryCounts.S) > 3 || Number(summaryCounts.I) > 3 || Number(summaryCounts.A) > 3)) {
+        studentsNeedingAttention.push({ name: row.name, sakit: Number(summaryCounts.S), izin: Number(summaryCounts.I), alfa: Number(summaryCounts.A) });
       }
       const summaryCells = summaryColumns
         .map((summaryCode) => {
           const count = summaryCounts[summaryCode];
-          const isHighestAbsence = reportSubTab === 'harian' && summaryCode === 'Jml' && count > 0 && count === maxDailyAbsence;
+          const isHighestAbsence = reportSubTab === 'harian' && summaryCode === 'Jml' && typeof count === 'number' && count > 0 && count === maxDailyAbsence;
           const attentionClass = isHighestAbsence
             ? 'attention-total-high'
-            : reportSubTab === 'harian' && summaryCode === 'Jml' && count > 0
+            : reportSubTab === 'harian' && summaryCode === 'Jml' && typeof count === 'number' && count > 0
               ? 'attention-total'
-              : reportSubTab === 'harian' && count > 3
+              : reportSubTab === 'harian' && typeof count === 'number' && count > 3
                 ? summaryCode === 'A' ? 'attention-alfa' : 'attention-absence'
                 : '';
           return `<td class="total ${summaryCode === 'A' ? 'alfa' : ''} ${attentionClass}">${count}</td>`;
@@ -1492,13 +1539,23 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
         </tr>
       `;
     });
+    const patternRows = reportSubTab === 'harian'
+      ? printableRows.filter((row) => row.harian.Alfa > 0).map((row) => {
+          const pola = row.polaAlfa || {};
+          const weekday = REPORT_WEEKDAYS.map((day) => `${day} ${pola.alfaByWeekday?.[day] || 0}`).join(' · ');
+          const trend = (pola.monthlyTrend || []).map((item: any) => `${formatReportMonth(item.month)}: ${item.alfa}`).join(' · ');
+          const dates = (pola.alfaDates || []).map((date: string) => formatReportDate(date)).join(', ');
+          return `<li><strong>${escapePrintHtml(row.name)}</strong> — Alfa ${row.harian.Alfa} kali, berurutan terpanjang ${pola.longestAlfaStreak ?? 0} hari tercatat, terakhir ${formatReportDate(pola.lastAlfaDate)}.<br>Pola hari: ${weekday}. Tren: ${trend}.<br>Tanggal alfa: ${dates}.</li>`;
+        }).join('')
+      : '';
     const attentionSection = reportSubTab === 'harian' ? `
       <section class="attention-section">
         <h2>Perlu Perhatian Guru</h2>
         ${studentsNeedingAttention.length
-          ? `<p>Siswa berikut memiliki total Sakit, Izin, atau Alfa lebih dari 3 kali pada bulan ini.</p>
-             <ul>${studentsNeedingAttention.map((student) => `<li><strong>${student.name}</strong> — Sakit: ${student.sakit}, Izin: ${student.izin}, Alfa: ${student.alfa}</li>`).join('')}</ul>`
-          : '<p>Tidak ada siswa dengan total Sakit, Izin, atau Alfa lebih dari 3 kali pada bulan ini.</p>'}
+          ? `<p>Siswa berikut memiliki total Sakit, Izin, atau Alfa lebih dari 3 kali pada rentang ini.</p>
+             <ul>${studentsNeedingAttention.map((student) => `<li><strong>${escapePrintHtml(student.name)}</strong> — Sakit: ${student.sakit}, Izin: ${student.izin}, Alfa: ${student.alfa}</li>`).join('')}</ul>`
+          : '<p>Tidak ada siswa dengan total Sakit, Izin, atau Alfa lebih dari 3 kali pada rentang ini.</p>'}
+        ${patternRows ? `<h2 style="margin-top:10px">Pola Alfa</h2><ul>${patternRows}</ul>` : ''}
       </section>
     ` : '';
 
@@ -1560,7 +1617,7 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
               <td>${classData.selectedYear}</td>
               <td style="font-weight: bold;">Total Siswa</td>
               <td style="text-align: center;">:</td>
-              <td>${reportData.length} Orang</td>
+              <td>${reportMeta?.totalStudents ?? reportData.length} Orang aktif · ${reportMeta?.recordedDays ?? recordedReportDates.length} hari tercatat</td>
             </tr>
           </table>
           
@@ -2373,23 +2430,8 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
       return matchSearch && matchGender && matchStatus;
     });
 
-  const filteredReportData = reportData
-    .filter(row => {
-      const matchSearch = row.name.toLowerCase().includes(reportSearch.toLowerCase()) || row.studentId.includes(reportSearch);
-      const matchGender = reportGenderFilter === 'all' || row.gender === reportGenderFilter;
-      const matchFriday = reportSubTab !== 'jumat' || row.gender === 'L';
-      
-      let matchAlfa = true;
-      if (reportAlfaFilter === 'alfa-only') {
-        const item = reportSubTab === 'harian' ? row.harian : reportSubTab === 'dhuha' ? row.dhuha : reportSubTab === 'dzuhur' ? row.dzuhur : row.jumat;
-        matchAlfa = item.Alfa > 0;
-      } else if (reportAlfaFilter === 'no-alfa') {
-        const item = reportSubTab === 'harian' ? row.harian : reportSubTab === 'dhuha' ? row.dhuha : reportSubTab === 'dzuhur' ? row.dzuhur : row.jumat;
-        matchAlfa = item.Alfa === 0;
-      }
-      
-      return matchSearch && matchGender && matchFriday && matchAlfa;
-    });
+  // W3: layar dan ekspor memakai baris, filter, dan urutan yang sama.
+  const filteredReportData = getReportRowsForExport();
 
   const visibleBehaviorRecords = (classData.behaviorRecords || []).filter((record) => workspaceMode !== 'teaching' || record.subject === activeTeachingSubject);
   const filteredStudentCases = studentCases.filter((item) => {
@@ -4554,35 +4596,51 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
 
               {reportCategory === 'attendance' && (
                 <>
-              <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-4 bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700">
-                <div>
-                  <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100">Rekap Presensi Bulanan</h3>
-                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">Lihat rekapitulasi kehadiran harian dan ibadah siswa.</p>
-                </div>
-                
-                <div className="flex flex-wrap items-center gap-3">
-                  <input 
-                    type="month" 
-                    value={selectedMonth}
-                    onChange={(e) => setSelectedMonth(e.target.value)}
-                    className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 cursor-pointer"
-                  />
-                  
+              <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 space-y-4">
+                <div className="flex flex-col md:flex-row md:justify-between md:items-start gap-4">
+                  <div>
+                    <h3 className="text-xl font-bold text-slate-800 dark:text-slate-100">Rekap Presensi &amp; Pola Alfa</h3>
+                    <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                      {formatReportDate(reportFrom)} s.d. {formatReportDate(reportTo)}
+                      {reportMeta ? ` · ${reportMeta.recordedDays} hari tercatat · ${reportMeta.totalStudents} siswa aktif` : ''}
+                    </p>
+                    <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">Hari tanpa catatan tidak dihitung hadir maupun alfa. Presensi ibadah terpisah dari alpha harian. Ketuk baris siswa untuk melihat tanggal dan pola alfanya.</p>
+                  </div>
                   <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:w-auto">
-                    <button
-                      onClick={handleExportCSV}
-                      className="flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 sm:px-4 py-2 rounded-lg transition-all"
-                    >
+                    <button onClick={handleExportCSV} className="flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 sm:px-4 py-2 rounded-lg transition-all">
                       <FileSpreadsheet className="h-4 w-4" /> Ekspor CSV
                     </button>
-
-                    <button
-                      onClick={handlePrintPDF}
-                      className="flex items-center justify-center gap-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 sm:px-4 py-2 rounded-lg transition-all"
-                    >
+                    <button onClick={handlePrintPDF} className="flex items-center justify-center gap-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 sm:px-4 py-2 rounded-lg transition-all">
                       <Printer className="h-4 w-4" /> Cetak PDF
                     </button>
                   </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {([['bulan-ini', 'Bulan ini'], ['tiga-bulan', '3 bulan terakhir'], ['bebas', 'Rentang bebas']] as const).map(([preset, label]) => (
+                    <button
+                      key={preset}
+                      onClick={() => {
+                        setReportPreset(preset);
+                        if (preset !== 'bebas') {
+                          const range = reportRangePreset(preset);
+                          setReportFrom(range.from);
+                          setReportTo(range.to);
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${reportPreset === preset ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600'}`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    Dari
+                    <input type="date" value={reportFrom} max={reportTo} onChange={(e) => { setReportPreset('bebas'); setReportFrom(e.target.value); }} className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:border-blue-500" />
+                  </label>
+                  <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    Sampai
+                    <input type="date" value={reportTo} min={reportFrom} onChange={(e) => { setReportPreset('bebas'); setReportTo(e.target.value); }} className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:border-blue-500" />
+                  </label>
+                  {reportFrom > reportTo && <span className="text-xs font-semibold text-red-500">Tanggal awal sesudah tanggal akhir.</span>}
                 </div>
               </div>
 
@@ -4654,70 +4712,142 @@ const Dashboard = ({ userRole = 'admin' }: { userRole?: DashboardRole }) => {
                     <thead className="bg-slate-50 dark:bg-slate-700/50 text-slate-700 dark:text-slate-200 font-semibold border-b border-slate-200 dark:border-slate-700">
                       {reportSubTab === 'harian' ? (
                         <tr>
-                          <th className="px-6 py-4">Nama Lengkap</th>
-                          <th className="px-6 py-4 text-center">L/P</th>
-                          <th className="px-6 py-4 text-center text-emerald-600">Hadir (H)</th>
-                          <th className="px-6 py-4 text-center text-amber-500">Sakit (S)</th>
-                          <th className="px-6 py-4 text-center text-blue-500">Izin (I)</th>
-                          <th className="px-6 py-4 text-center text-red-500">Alfa (A)</th>
+                          <th className="px-4 py-4"><button onClick={() => setReportSort('nama')} className="font-semibold hover:text-blue-600">Nama Lengkap{reportSort === 'nama' ? ' ↓' : ''}</button></th>
+                          <th className="px-3 py-4 text-center">L/P</th>
+                          <th className="px-3 py-4 text-center text-emerald-600"><button onClick={() => setReportSort('hadir')} className="font-semibold hover:underline">Hadir (H){reportSort === 'hadir' ? ' ↓' : ''}</button></th>
+                          <th className="px-3 py-4 text-center text-amber-500"><button onClick={() => setReportSort('sakit')} className="font-semibold hover:underline">Sakit (S){reportSort === 'sakit' ? ' ↓' : ''}</button></th>
+                          <th className="px-3 py-4 text-center text-blue-500"><button onClick={() => setReportSort('izin')} className="font-semibold hover:underline">Izin (I){reportSort === 'izin' ? ' ↓' : ''}</button></th>
+                          <th className="px-3 py-4 text-center text-red-500"><button onClick={() => setReportSort('alfa')} className="font-semibold hover:underline">Alfa (A){reportSort === 'alfa' ? ' ↓' : ''}</button></th>
+                          <th className="px-3 py-4 text-center"><button onClick={() => setReportSort('persen')} className="font-semibold hover:text-blue-600">% Hadir{reportSort === 'persen' ? ' ↑' : ''}</button></th>
+                          <th className="px-3 py-4 text-center whitespace-nowrap">Alfa Terakhir</th>
+                          <th className="px-3 py-4 text-center whitespace-nowrap">Berurutan</th>
+                          <th className="px-3 py-4 text-center">Detail</th>
                         </tr>
                       ) : (
                         <tr>
-                          <th className="px-6 py-4">Nama Lengkap</th>
-                          <th className="px-6 py-4 text-center">L/P</th>
-                          <th className="px-6 py-4 text-center text-emerald-600">Sholat (S)</th>
-                          <th className="px-6 py-4 text-center text-purple-500">Berhalangan (BH)</th>
-                          <th className="px-6 py-4 text-center text-red-500">Alfa (A)</th>
+                          <th className="px-4 py-4"><button onClick={() => setReportSort('nama')} className="font-semibold hover:text-blue-600">Nama Lengkap{reportSort === 'nama' ? ' ↓' : ''}</button></th>
+                          <th className="px-3 py-4 text-center">L/P</th>
+                          <th className="px-3 py-4 text-center text-emerald-600">Sholat (S)</th>
+                          <th className="px-3 py-4 text-center text-purple-500">Berhalangan (BH)</th>
+                          <th className="px-3 py-4 text-center text-red-500"><button onClick={() => setReportSort('alfa')} className="font-semibold hover:underline">Alfa (A){reportSort === 'alfa' ? ' ↓' : ''}</button></th>
                         </tr>
                       )}
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-700/50">
                       {isLoadingReport ? (
                         <tr>
-                          <td colSpan={reportSubTab === 'harian' ? 6 : 5} className="text-center py-8 text-slate-400">Loading data rekapitulasi...</td>
+                          <td colSpan={reportSubTab === 'harian' ? 10 : 5} className="text-center py-8 text-slate-400">Loading data rekapitulasi...</td>
                         </tr>
                       ) : reportData.length === 0 ? (
                         <tr>
-                          <td colSpan={reportSubTab === 'harian' ? 6 : 5} className="text-center py-8 text-slate-400">Tidak ada data presensi pada bulan ini.</td>
+                          <td colSpan={reportSubTab === 'harian' ? 10 : 5} className="text-center py-8 text-slate-400">Tidak ada data presensi pada rentang ini.</td>
                         </tr>
                       ) : filteredReportData.length === 0 ? (
                         <tr>
-                          <td colSpan={reportSubTab === 'harian' ? 6 : 5} className="text-center py-8 text-slate-400">Tidak ada data siswa yang cocok dengan filter.</td>
+                          <td colSpan={reportSubTab === 'harian' ? 10 : 5} className="text-center py-8 text-slate-400">Tidak ada data siswa yang cocok dengan filter.</td>
                         </tr>
                       ) : (
-                        filteredReportData.map((row) => (
-                          <tr key={row.studentId} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                            <td className="px-6 py-4 font-medium text-slate-800 dark:text-slate-200">{row.name}</td>
-                            <td className="px-6 py-4 text-center font-mono text-xs">{row.gender}</td>
-                            
-                            {reportSubTab === 'harian' ? (
-                              <>
-                                <td className="px-6 py-4 text-center font-semibold text-emerald-600">{row.harian.Hadir}</td>
-                                <td className="px-6 py-4 text-center text-amber-500">{row.harian.Sakit}</td>
-                                <td className="px-6 py-4 text-center text-blue-500">{row.harian.Izin}</td>
-                                <td className={`px-6 py-4 text-center ${row.harian.Alfa > 0 ? 'text-red-500 font-semibold' : 'text-slate-400'}`}>{row.harian.Alfa}</td>
-                              </>
-                            ) : reportSubTab === 'dhuha' ? (
-                              <>
-                                <td className="px-6 py-4 text-center font-semibold text-emerald-600">{getSholatCount(row.dhuha)}</td>
-                                <td className="px-6 py-4 text-center text-purple-500">{row.dhuha.Berhalangan}</td>
-                                <td className={`px-6 py-4 text-center ${row.dhuha.Alfa > 0 ? 'text-red-500 font-semibold' : 'text-slate-400'}`}>{row.dhuha.Alfa}</td>
-                              </>
-                            ) : reportSubTab === 'dzuhur' ? (
-                              <>
-                                <td className="px-6 py-4 text-center font-semibold text-emerald-600">{getSholatCount(row.dzuhur)}</td>
-                                <td className="px-6 py-4 text-center text-purple-500">{row.dzuhur.Berhalangan}</td>
-                                <td className={`px-6 py-4 text-center ${row.dzuhur.Alfa > 0 ? 'text-red-500 font-semibold' : 'text-slate-400'}`}>{row.dzuhur.Alfa}</td>
-                              </>
-                            ) : (
-                              <>
-                                <td className="px-6 py-4 text-center font-semibold text-emerald-600">{getSholatCount(row.jumat)}</td>
-                                <td className="px-6 py-4 text-center text-purple-500">{row.jumat.Berhalangan}</td>
-                                <td className={`px-6 py-4 text-center ${row.jumat.Alfa > 0 ? 'text-red-500 font-semibold' : 'text-slate-400'}`}>{row.jumat.Alfa}</td>
-                              </>
-                            )}
-                          </tr>
-                        ))
+                        filteredReportData.map((row) => {
+                          const pola = row.polaAlfa || {};
+                          const expanded = expandedReportStudent === row.studentId;
+                          return (
+                            <Fragment key={row.studentId}>
+                              <tr key={row.studentId} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+                                <td className="px-4 py-4 font-medium text-slate-800 dark:text-slate-200">
+                                  {row.name}
+                                  {row.status === 'Nonaktif' && (
+                                    <span className="block text-xs font-normal text-slate-400">
+                                      Nonaktif{row.statusReason ? ` · ${STUDENT_STATUS_REASON_LABELS[row.statusReason] || row.statusReason}` : ''}{row.statusEffectiveDate ? ` sejak ${formatReportDate(row.statusEffectiveDate)}` : ''}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-3 py-4 text-center font-mono text-xs">{row.gender}</td>
+                                {reportSubTab === 'harian' ? (
+                                  <>
+                                    <td className="px-3 py-4 text-center font-semibold text-emerald-600">{row.harian.Hadir}</td>
+                                    <td className="px-3 py-4 text-center text-amber-500">{row.harian.Sakit}</td>
+                                    <td className="px-3 py-4 text-center text-blue-500">{row.harian.Izin}</td>
+                                    <td className={`px-3 py-4 text-center ${row.harian.Alfa > 0 ? 'text-red-500 font-bold text-base' : 'text-slate-400'}`}>{row.harian.Alfa}</td>
+                                    <td className="px-3 py-4 text-center whitespace-nowrap">{pola.attendancePercent == null ? '-' : `${String(pola.attendancePercent).replace('.', ',')}%`}</td>
+                                    <td className="px-3 py-4 text-center whitespace-nowrap">{formatReportDate(pola.lastAlfaDate)}</td>
+                                    <td className="px-3 py-4 text-center">{pola.longestAlfaStreak ?? 0}</td>
+                                    <td className="px-3 py-4 text-center">
+                                      <button
+                                        onClick={() => setExpandedReportStudent(expanded ? null : row.studentId)}
+                                        aria-expanded={expanded}
+                                        aria-label={`Detail pola alfa ${row.name}`}
+                                        className="inline-flex items-center justify-center rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-slate-700"
+                                      >
+                                        <ChevronDown className={`h-4 w-4 transition-transform ${expanded ? 'rotate-180' : ''}`} aria-hidden="true" />
+                                      </button>
+                                    </td>
+                                  </>
+                                ) : reportSubTab === 'dhuha' ? (
+                                  <>
+                                    <td className="px-3 py-4 text-center font-semibold text-emerald-600">{getSholatCount(row.dhuha)}</td>
+                                    <td className="px-3 py-4 text-center text-purple-500">{row.dhuha.Berhalangan}</td>
+                                    <td className={`px-3 py-4 text-center ${row.dhuha.Alfa > 0 ? 'text-red-500 font-semibold' : 'text-slate-400'}`}>{row.dhuha.Alfa}</td>
+                                  </>
+                                ) : reportSubTab === 'dzuhur' ? (
+                                  <>
+                                    <td className="px-3 py-4 text-center font-semibold text-emerald-600">{getSholatCount(row.dzuhur)}</td>
+                                    <td className="px-3 py-4 text-center text-purple-500">{row.dzuhur.Berhalangan}</td>
+                                    <td className={`px-3 py-4 text-center ${row.dzuhur.Alfa > 0 ? 'text-red-500 font-semibold' : 'text-slate-400'}`}>{row.dzuhur.Alfa}</td>
+                                  </>
+                                ) : (
+                                  <>
+                                    <td className="px-3 py-4 text-center font-semibold text-emerald-600">{getSholatCount(row.jumat)}</td>
+                                    <td className="px-3 py-4 text-center text-purple-500">{row.jumat.Berhalangan}</td>
+                                    <td className={`px-3 py-4 text-center ${row.jumat.Alfa > 0 ? 'text-red-500 font-semibold' : 'text-slate-400'}`}>{row.jumat.Alfa}</td>
+                                  </>
+                                )}
+                              </tr>
+                              {reportSubTab === 'harian' && expanded && (
+                                <tr key={`${row.studentId}-detail`} className="bg-slate-50/70 dark:bg-slate-900/40">
+                                  <td colSpan={10} className="px-4 py-4">
+                                    <div className="grid gap-4 md:grid-cols-3 text-sm">
+                                      <div>
+                                        <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Tanggal Alfa ({row.harian.Alfa})</p>
+                                        {(pola.alfaDates || []).length ? (
+                                          <div className="mt-2 flex flex-wrap gap-1.5">
+                                            {pola.alfaDates.map((date: string) => (
+                                              <span key={date} className="rounded-full bg-red-50 px-2 py-0.5 text-xs font-semibold text-red-600 ring-1 ring-red-100 dark:bg-red-950/40 dark:ring-red-900">{formatReportDate(date)}</span>
+                                            ))}
+                                          </div>
+                                        ) : <p className="mt-2 text-slate-400">Tidak ada alfa pada rentang ini.</p>}
+                                      </div>
+                                      <div>
+                                        <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Pola Hari</p>
+                                        <div className="mt-2 space-y-1">
+                                          {REPORT_WEEKDAYS.map((day) => (
+                                            <div key={day} className="flex items-center gap-2">
+                                              <span className="w-14 text-xs text-slate-500 dark:text-slate-400">{day}</span>
+                                              <span className="h-2 rounded bg-red-400" style={{ width: `${Math.min(100, (pola.alfaByWeekday?.[day] || 0) * 16)}px` }} />
+                                              <span className="text-xs font-semibold">{pola.alfaByWeekday?.[day] || 0}</span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </div>
+                                      <div>
+                                        <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Tren Bulanan</p>
+                                        <div className="mt-2 space-y-1">
+                                          {(pola.monthlyTrend || []).map((item: any) => (
+                                            <p key={item.month} className="text-xs text-slate-600 dark:text-slate-300">
+                                              {formatReportMonth(item.month)}: <span className="font-bold text-red-500">{item.alfa} alfa</span> dari {item.recordedDays} hari tercatat
+                                            </p>
+                                          ))}
+                                        </div>
+                                        <p className="mt-3 text-xs text-slate-400">
+                                          Berurutan terpanjang {pola.longestAlfaStreak ?? 0} hari tercatat. Akhir pekan dan hari tanpa catatan dilewati; hari tercatat berstatus lain memutus rangkaian.
+                                        </p>
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>

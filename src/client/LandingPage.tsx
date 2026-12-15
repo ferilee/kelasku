@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { BookOpen, Users, Clock, CalendarDays, Megaphone, TrendingUp, Medal, Quote, ImageIcon, Book, X, Lock, Globe, MessageCircle, ChevronLeft, ChevronRight, Info } from 'lucide-react';
+import { BookOpen, Users, Clock, CalendarDays, Megaphone, TrendingUp, Medal, Quote, ImageIcon, Book, X, Lock, Globe, MessageCircle, ChevronLeft, ChevronRight, Info, ArrowRight } from 'lucide-react';
 import { useClassData } from './ClassContext';
 import { formatAnnouncementDate, isAnnouncementExpired } from './announcementDate';
-import { getJakartaNow, isScheduleOngoing } from './scheduleTime';
+import { getJakartaDateValue, getJakartaNow, isScheduleOngoing } from './scheduleTime';
 import { useNotifications } from './NotificationCenter';
 import { ThemePicker } from './ThemeContext';
 
@@ -128,6 +128,19 @@ const LandingPage = ({
   const agendaWithDates = agenda.map((item) => ({ item, date: parseAgendaDate(item) })).filter((entry) => !Number.isNaN(entry.date.getTime()));
   const calendarDays = Array.from({ length: new Date(calendarDate.getFullYear(), calendarDate.getMonth() + 1, 0).getDate() }, (_, index) => index + 1);
   const calendarLeadingDays = Array.from({ length: new Date(calendarDate.getFullYear(), calendarDate.getMonth(), 1).getDay() }, () => null);
+  // Pengumuman yang masih berlaku dipakai bersama oleh ticker, kartu
+  // ringkasan, dan panel Pengumuman supaya ketiganya tidak pernah berbeda.
+  const visibleAnnouncements = announcements.filter((ann) => !isAnnouncementExpired(ann.date));
+  const jakartaToday = getJakartaDateValue();
+  const nearestAgenda = agendaWithDates
+    .filter((entry) => entry.date >= new Date(`${jakartaToday}T00:00:00`))
+    .sort((a, b) => a.date.getTime() - b.date.getTime())[0];
+  // Kartu ringkasan juga bekerja di mobile: tab tujuannya dibuka dulu,
+  // baru halaman digulir ke bagian itu (di desktop semua bagian tampil).
+  const goToSection = (tab: string, id: string) => {
+    setActiveMobileTab(tab);
+    window.setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0);
+  };
   const openFullCalendar = () => {
     // Always open on the current month; agenda in other months stay
     // reachable through the month navigation in the modal.
@@ -137,9 +150,11 @@ const LandingPage = ({
 
   return (
     <div>
-      <div className="min-h-screen font-sans text-slate-600 dark:text-slate-300 selection:bg-cyan-200 selection:text-cyan-900 dark:selection:bg-cyan-900 dark:selection:text-cyan-100 bg-slate-50 dark:bg-[#0A1118] transition-colors duration-500 pb-24 md:pb-12">
+      <div className="min-h-screen font-sans text-slate-600 dark:text-slate-300 selection:bg-cyan-200 selection:text-cyan-900 dark:selection:bg-cyan-900 dark:selection:text-cyan-100 bg-[#f4f8fd] dark:bg-[#0A1118] transition-colors duration-500 pb-24 md:pb-12">
         
-        {/* 1. Mading Pengumuman Berjalan (Marquee Ticker) */}
+        {/* Ticker hanya tampil saat memuat atau ada pengumuman aktif;
+            keadaan kosong ditangani panel Pengumuman, bukan bar INFO hampa. */}
+        {(isLoading || visibleAnnouncements.length > 0) && (
         <div className="w-full bg-cyan-100/80 dark:bg-cyan-950/30 border-b border-cyan-200 dark:border-cyan-900/50 py-2.5 relative overflow-hidden flex items-center transition-colors">
           <div className="absolute left-0 bg-gradient-to-r from-slate-50 via-slate-50 dark:from-[#0A1118] dark:via-[#0A1118] to-transparent w-32 h-full z-10 flex items-center px-6 transition-colors">
             <Megaphone className="h-4 w-4 text-cyan-600 dark:text-cyan-400 mr-2" />
@@ -158,7 +173,7 @@ const LandingPage = ({
           
           <div className="whitespace-nowrap animate-marquee-scroll flex gap-24 text-xs font-medium text-cyan-900 dark:text-cyan-100 pl-40">
             {isLoading && <span className="flex items-center gap-2">Memuat informasi kelas…</span>}
-            {announcements.filter((ann) => !isAnnouncementExpired(ann.date)).map((ann) => {
+            {visibleAnnouncements.map((ann) => {
               const validUntilLabel = formatAnnouncementDate(ann.date);
               return (
                 <span key={ann.id} className="flex items-center gap-2">
@@ -174,6 +189,7 @@ const LandingPage = ({
             })}
           </div>
         </div>
+        )}
 
         {/* Honest failure notice: shown instead of any placeholder data */}
         {!isLoading && loadError && (
@@ -185,97 +201,93 @@ const LandingPage = ({
           </div>
         )}
 
-        {/* Navbar */}
-        <nav className="w-full z-40 top-0 py-6 relative">
-          <div className="max-w-7xl mx-auto px-6 flex items-center justify-between">
-            <div className="flex items-center gap-3 text-slate-900 dark:text-white">
-              <BookOpen className="h-8 w-8 text-cyan-600 dark:text-cyan-400 transition-colors animate-pulse" />
-              <div className="flex flex-col md:flex-row md:items-center gap-1 md:gap-3">
-                <span className="font-extrabold text-xl tracking-wide">WEBKELAS</span>
-                <span className="hidden md:inline text-slate-300 dark:text-slate-700">|</span>
-                <span className="text-xs md:text-sm font-semibold bg-cyan-100 dark:bg-cyan-950 text-cyan-800 dark:text-cyan-300 px-3 py-1 rounded-full border border-cyan-200/50 dark:border-cyan-800/50 shadow-sm">
-                  {selectedClass ? `${selectedClass} (${selectedYear})` : 'Memuat…'}
-                </span>
+        {/* Kepala halaman biru ala mockup yang disetujui: navbar ramping
+            dan hero satu kelas. Semua isi di bawah tetap berasal dari
+            useClassData; tidak ada data contoh yang ditanam di tampilan. */}
+        <div className="relative overflow-hidden bg-gradient-to-br from-[#041b47] via-[#0757bd] to-[#1593e8] text-white dark:from-[#020d24] dark:via-[#06336e] dark:to-[#0b4f83]">
+          <div aria-hidden="true" className="absolute -left-24 top-32 h-64 w-64 rounded-full bg-sky-300/20 blur-3xl" />
+          <div aria-hidden="true" className="absolute right-[34%] top-10 h-28 w-28 rounded-full bg-white/15 blur-2xl" />
+          <div aria-hidden="true" className="absolute -right-20 bottom-0 h-72 w-72 rounded-full bg-cyan-300/20 blur-3xl" />
+          <nav className="relative z-40 w-full py-5">
+            <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-6">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white text-blue-700 shadow-lg"><BookOpen className="h-6 w-6" /></span>
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <span className="text-lg font-extrabold tracking-wide">WEBKELAS</span>
+                  <span className="truncate text-xs font-semibold text-blue-100">{selectedClass ? `${selectedClass} (${selectedYear})` : 'Memuat…'}</span>
+                </div>
+              </div>
+              <div className="hidden items-center gap-1 text-sm font-semibold md:flex">
+                <a href="#" className="rounded-full bg-white/15 px-4 py-2 text-white">Beranda</a>
+                <a href="#statistik" className="rounded-full px-4 py-2 text-blue-50 transition-colors hover:bg-white/10">Statistik</a>
+                {showGallery && <a href="#galeri" className="rounded-full px-4 py-2 text-blue-50 transition-colors hover:bg-white/10">Galeri</a>}
+                <a href="#agenda" className="rounded-full px-4 py-2 text-blue-50 transition-colors hover:bg-white/10">Agenda</a>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {userSession && (
+                  <button onClick={onLogout} className="rounded-full border border-white/40 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-white hover:text-blue-800 sm:px-4">Keluar</button>
+                )}
+                <span className="rounded-full bg-white shadow-sm"><ThemePicker /></span>
               </div>
             </div>
-            <div className="hidden md:flex items-center gap-8 text-sm font-medium text-slate-600 dark:text-slate-300">
-              <a href="#" className="text-slate-900 dark:text-white hover:text-cyan-600 dark:hover:text-cyan-400 transition-colors">Beranda</a>
-              <a href="#statistik" className="hover:text-cyan-600 dark:hover:text-cyan-400 transition-colors">Statistik</a>
-              {showGallery && <a href="#galeri" className="hover:text-cyan-600 dark:hover:text-cyan-400 transition-colors">Galeri</a>}
-              <a href="#agenda" className="hover:text-cyan-600 dark:hover:text-cyan-400 transition-colors">Agenda</a>
-            </div>
-            <div className="flex items-center gap-2 sm:gap-4">
-              {userSession && (
-                <button 
-                  onClick={onLogout}
-                  className="px-3 sm:px-4 py-2 text-xs font-bold text-red-500 hover:text-white border border-red-200 dark:border-red-900/50 hover:bg-red-500 dark:hover:bg-red-900 rounded-full transition-all"
-                >
-                  Keluar
-                </button>
-              )}
-              {/* Theme Toggle Button */}
-              <ThemePicker />
-            </div>
-          </div>
-        </nav>
+          </nav>
 
-        {/* Hero Section */}
-        <main className={`max-w-7xl mx-auto px-6 pt-4 pb-16 relative ${tabClass('beranda')}`}>
-          <div className="flex flex-col md:flex-row items-center justify-between gap-12 relative z-10">
-            <div className="flex-1 space-y-8 animate-in slide-in-from-left-8 duration-700">
-              <h1 className="text-5xl md:text-6xl lg:text-7xl font-bold text-slate-900 dark:text-white tracking-tight leading-[1.15] transition-colors">
-                {isLoading ? (
-                  <>
-                    <SkeletonBar className="h-14 md:h-16 lg:h-20 w-3/4 mb-3" />
-                    <SkeletonBar className="h-14 md:h-16 lg:h-20 w-1/2" />
-                  </>
-                ) : (
-                  <>{selectedClass} <br /> <span className="text-cyan-600 dark:text-cyan-400">Kelas Interaktif</span></>
-                )}
-              </h1>
-
-              <p className="text-lg text-slate-600 dark:text-slate-400 max-w-lg leading-relaxed font-light transition-colors">
-                {selectedClass ? <>Portal resmi {selectedClass} tahun ajaran {selectedYear}. Pantau pengumuman, jadwal, agenda, prestasi, dan aktivitas kelas dalam satu tempat.</> : 'Portal resmi kelas. Pantau pengumuman, jadwal, agenda, prestasi, dan aktivitas kelas dalam satu tempat.'}
-              </p>
-
-              <div className="pt-4 flex gap-4">
-                {userSession ? (
-                  <button 
-                    onClick={() => onLoginSuccess(userSession)}
-                    className="inline-flex items-center justify-center bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white px-8 py-3.5 rounded-full font-bold text-sm transition-all shadow-lg dark:shadow-[0_0_25px_rgba(16,185,129,0.5)] tracking-wide"
-                  >
-                    Kembali ke Dashboard ({userSession === 'student' ? 'Siswa' : 'Guru'})
-                  </button>
-                ) : (
-                  <button 
-                    onClick={() => setShowLoginModal(true)}
-                    className="inline-flex items-center justify-center bg-gradient-to-r from-orange-500 to-orange-400 hover:from-orange-600 hover:to-orange-500 dark:hover:from-orange-400 dark:hover:to-orange-300 text-white px-8 py-3.5 rounded-full font-bold text-sm transition-all shadow-lg dark:shadow-[0_0_25px_rgba(249,115,22,0.5)] tracking-wide"
-                  >
-                    Masuk ke Dashboard
-                  </button>
-                )}
+          <main className={`relative z-10 mx-auto max-w-7xl px-6 pb-24 pt-4 md:pb-28 md:pt-8 ${tabClass('beranda')}`}>
+            <div className="grid items-center gap-8 md:grid-cols-[1.05fr_.95fr] lg:gap-14">
+              <div className="animate-in slide-in-from-left-8 duration-700">
+                <span className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/10 px-3.5 py-1.5 text-xs font-bold text-blue-50 backdrop-blur">Portal resmi kelas · {SCHOOL_NAME}</span>
+                <h1 className="mb-4 mt-5 text-4xl font-extrabold leading-[1.05] tracking-tight sm:text-5xl lg:text-7xl">
+                  {isLoading ? (<><SkeletonBar className="mb-3 h-12 w-3/4 bg-white/25 dark:bg-white/20 lg:h-20" /><SkeletonBar className="h-12 w-1/2 bg-white/25 dark:bg-white/20 lg:h-20" /></>) : (<>{selectedClass} <br /> <span className="text-sky-300">Kelas Interaktif</span></>)}
+                </h1>
+                <p className="max-w-lg text-base leading-relaxed text-blue-50 md:text-lg">
+                  {selectedClass ? <>Portal resmi {selectedClass} tahun ajaran {selectedYear}. Pantau pengumuman, jadwal, agenda, prestasi, dan aktivitas kelas dalam satu tempat.</> : 'Portal resmi kelas. Pantau pengumuman, jadwal, agenda, prestasi, dan aktivitas kelas dalam satu tempat.'}
+                </p>
+                <div className="mt-7 flex flex-wrap gap-3">
+                  {userSession ? (
+                    <button onClick={() => onLoginSuccess(userSession)} className="inline-flex items-center justify-center gap-2 rounded-full bg-white px-6 py-3.5 text-sm font-extrabold text-blue-800 shadow-xl transition-colors hover:bg-blue-50">Kembali ke Dashboard ({userSession === 'student' ? 'Siswa' : 'Guru'}) <ArrowRight className="h-4 w-4" /></button>
+                  ) : (
+                    <button onClick={() => setShowLoginModal(true)} className="inline-flex items-center justify-center gap-2 rounded-full bg-white px-6 py-3.5 text-sm font-extrabold text-blue-800 shadow-xl transition-colors hover:bg-blue-50">Masuk ke Dashboard <ArrowRight className="h-4 w-4" /></button>
+                  )}
+                  <button onClick={() => goToSection('jadwal', 'jadwal')} className="inline-flex items-center justify-center rounded-full border border-white/50 bg-white/10 px-6 py-3.5 text-sm font-bold text-white backdrop-blur transition-colors hover:bg-white/20">Lihat Jadwal</button>
+                </div>
               </div>
-            </div>
-            
-            <div className="flex-1 flex justify-center md:justify-end animate-in fade-in duration-1000 delay-300 w-full mt-10 md:mt-0">
-              <div className="relative w-full max-w-sm aspect-square">
-                <div className="absolute inset-0 bg-cyan-500 blur-[80px] dark:blur-[120px] opacity-30 dark:opacity-20 rounded-full transition-opacity"></div>
+              <div className="animate-in fade-in duration-1000">
                 {isLoading || !heroImage ? (
-                  <div aria-hidden="true" className="relative z-10 w-full h-full animate-pulse rounded-full bg-slate-200 dark:bg-slate-700/70 shadow-2xl border-4 border-white dark:border-[#0A1118]" />
+                  <div aria-hidden="true" className="h-44 w-full animate-pulse rounded-[2rem] border border-white/30 bg-white/20 shadow-2xl sm:h-56 md:h-[360px]" />
                 ) : (
-                <img
-                  src={heroImage}
-                  alt={heroImage === '/hero-default.svg' ? 'Ilustrasi suasana kelas digital' : `Suasana ${selectedClass}`}
-                  className="relative z-10 w-full h-full object-cover rounded-[100px] shadow-2xl dark:shadow-[0_0_60px_rgba(6,182,212,0.4)] border-4 border-white dark:border-[#0A1118] transition-colors"
-                  style={{ clipPath: 'circle(50% at 50% 50%)' }}
-                />
+                  <img src={heroImage} alt={heroImage === '/hero-default.svg' ? 'Ilustrasi suasana kelas digital' : `Suasana ${selectedClass}`} className="h-44 w-full rounded-[2rem] border border-white/40 object-cover shadow-2xl sm:h-56 md:h-[360px]" />
                 )}
               </div>
             </div>
-          </div>
-        </main>
+          </main>
+        </div>
 
-        <section className={`max-w-7xl mx-auto px-6 pb-14 ${tabClass('beranda')}`} aria-labelledby="wali-kelas-title">
+        {/* Empat kartu melayang: ringkasan data asli sekaligus jalan pintas
+            ke bagiannya. Kehadiran selalu menyebut periodLabel API bila ada,
+            supaya angka bulan berjalan tidak terbaca sebagai angka semester. */}
+        <section className={`relative z-20 mx-auto -mt-14 max-w-7xl px-6 ${tabClass('beranda')}`} aria-label="Ringkasan kelas">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+            {[
+              { title: 'Jadwal Hari Ini', text: todaySchedules.length ? `${todayName} · ${todaySchedules.length} jadwal` : `${todayName} · belum ada jadwal`, icon: Clock, badge: 'bg-blue-600', tab: 'jadwal', id: 'jadwal' },
+              { title: 'Pengumuman', text: visibleAnnouncements.length ? `${visibleAnnouncements.length} pengumuman aktif` : 'Belum ada pengumuman aktif', icon: Megaphone, badge: 'bg-teal-500', tab: 'agenda', id: 'pengumuman' },
+              { title: 'Agenda Terdekat', text: nearestAgenda ? nearestAgenda.item.title : 'Belum ada agenda dijadwalkan', icon: CalendarDays, badge: 'bg-orange-500', tab: 'agenda', id: 'agenda' },
+              { title: 'Kehadiran', text: stats.periodLabel ? `${stats.attendance} · Periode ${stats.periodLabel}` : stats.attendance, icon: TrendingUp, badge: 'bg-violet-600', tab: 'statistik', id: 'statistik' },
+            ].map((card) => (
+              <button key={card.title} onClick={() => goToSection(card.tab, card.id)} className="min-h-[132px] rounded-3xl border border-blue-100 bg-white p-4 text-left shadow-xl shadow-blue-950/10 transition-transform hover:-translate-y-0.5 dark:border-slate-700/60 dark:bg-[#121C28] dark:shadow-none sm:p-5">
+                <span className={`mb-3 grid h-11 w-11 place-items-center rounded-full text-white ${card.badge}`}><card.icon className="h-5 w-5" /></span>
+                <span className="block text-sm font-extrabold text-slate-900 dark:text-white sm:text-base">{card.title}</span>
+                {isLoading ? <SkeletonBar className="mt-2 h-4 w-3/4" /> : <span className="mt-1 line-clamp-2 block text-xs leading-relaxed text-slate-500 dark:text-slate-400 sm:text-sm">{card.text}</span>}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className={`mx-auto max-w-7xl px-6 pb-4 pt-14 ${activeMobileTab === 'beranda' || activeMobileTab === 'statistik' ? 'block' : 'hidden md:block'}`}>
+          <div className="grid items-start gap-10 lg:grid-cols-[1.05fr_.95fr] lg:gap-14">
+            <div className={tabClass('beranda')} aria-labelledby="wali-kelas-title">
+              <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-blue-600 dark:text-sky-400">Tentang Kelas</p>
+              <h2 className="mb-4 mt-2 text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white sm:text-4xl">Satu kelas,<br /><span className="text-blue-600 dark:text-sky-400">semua info penting.</span></h2>
+              <p className="mb-7 max-w-xl leading-relaxed text-slate-600 dark:text-slate-400">Halaman publik dibuat ringkas untuk siswa dan orang tua: jadwal, pengumuman, dan agenda tampil lebih dulu, sedangkan data pribadi tetap berada di balik dashboard.</p>
           <div className="relative overflow-hidden rounded-3xl border border-cyan-200/70 dark:border-cyan-900/50 bg-white dark:bg-[#121C28] p-5 sm:p-7 shadow-lg shadow-cyan-950/5 dark:shadow-none">
             <div className="absolute -right-16 -top-20 h-52 w-52 rounded-full bg-cyan-100 dark:bg-cyan-950/30 blur-3xl" />
             {isLoading ? (
@@ -304,21 +316,20 @@ const LandingPage = ({
             </div>
             )}
           </div>
-        </section>
-
-        {/* Main Content Dashboard-like Section */}
-        <section id="statistik" className={`py-12 px-6 bg-white dark:bg-[#0E1621] relative z-20 border-t border-slate-200 dark:border-slate-800 transition-colors duration-500 ${activeMobileTab !== 'beranda' ? 'block' : 'hidden md:block'}`}>
-          <div className="max-w-7xl mx-auto">
-            
-            {/* Top Stats Cards */}
-            <div className={`grid grid-cols-2 md:grid-cols-4 gap-6 mb-8 ${activeMobileTab === 'statistik' ? 'grid' : 'hidden md:grid'}`}>
+            </div>
+            <div id="statistik" className={`scroll-mt-8 space-y-6 ${tabClass('statistik')}`}>
+              <div>
+                <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-blue-600 dark:text-sky-400">Statistik Kelas</p>
+                {!isLoading && stats.periodLabel && <p className="mt-1 text-sm font-semibold text-slate-500 dark:text-slate-400">Periode {stats.periodLabel}</p>}
+              </div>
+            <div className="grid grid-cols-2 gap-4">
               {[
                 { label: "Rata-rata Hadir", value: stats.attendance, sublabel: stats.periodLabel ? `Periode ${stats.periodLabel}` : "", icon: Users, color: "text-cyan-600 dark:text-cyan-400" },
                 { label: "Hari Tercatat", value: stats.recordedDays.toString(), sublabel: stats.periodLabel ? `Presensi ${stats.periodLabel}` : "", icon: CalendarDays, color: "text-orange-500 dark:text-orange-400" },
                 { label: "Total Siswa Aktif", value: stats.totalStudents, sublabel: "", icon: BookOpen, color: "text-emerald-500 dark:text-emerald-400" },
                 { label: "Agenda Tersisa", value: agendaWithDates.length.toString(), sublabel: "", icon: Clock, color: "text-purple-500 dark:text-purple-400" },
               ].map((stat, idx) => (
-                <div key={idx} className="bg-slate-50 dark:bg-[#121C28] p-6 rounded-2xl border border-slate-200 dark:border-slate-700/50 hover:bg-slate-100 dark:hover:bg-[#162232] transition-colors group cursor-default shadow-sm dark:shadow-none">
+                <div key={idx} className="bg-white dark:bg-[#121C28] p-5 rounded-3xl border border-slate-200 dark:border-slate-700/50 hover:bg-slate-100 dark:hover:bg-[#162232] transition-colors group cursor-default shadow-sm dark:shadow-none">
                   <div className="flex items-center justify-between mb-4">
                     <span className="text-slate-500 dark:text-slate-400 text-sm font-medium">{stat.label}</span>
                     <stat.icon className={`h-5 w-5 ${stat.color} group-hover:scale-110 transition-transform`} />
@@ -328,12 +339,6 @@ const LandingPage = ({
                 </div>
               ))}
             </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-              {/* Left Column: Analytics, Wall of Fame, Leaderboard */}
-              <div className={`lg:col-span-2 space-y-8 ${activeMobileTab === 'statistik' || activeMobileTab === 'galeri' ? 'block' : 'hidden md:block'}`}>
-                
-                <div className={`space-y-8 ${tabClass('statistik')}`}>
                 {/* Apresiasi Siswa (Wall of Fame). P2 removed per-student
                     grade rankings/trends from this public page by the
                     homeroom teacher's decision. Appreciations stay as
@@ -341,7 +346,7 @@ const LandingPage = ({
                     payload. The card renders only once real achievements
                     exist (or while loading, with its skeleton). */}
                   {(isLoading || achievements.length > 0) && (
-                  <div className="bg-slate-50 dark:bg-[#121C28] p-8 rounded-2xl border border-slate-200 dark:border-slate-700/50 shadow-sm dark:shadow-none transition-colors">
+                  <div className="bg-white dark:bg-[#121C28] p-6 sm:p-8 rounded-3xl border border-slate-200 dark:border-slate-700/50 shadow-sm dark:shadow-none transition-colors">
                     <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2 mb-6 transition-colors">
                       <Medal className="h-5 w-5 text-purple-500 dark:text-purple-400" />
                       Apresiasi Siswa
@@ -359,37 +364,14 @@ const LandingPage = ({
                     </div>
                   </div>
                   )}
-                </div>
+            </div>
+          </div>
+        </section>
 
-                {/* 5. Galeri Momen Kelas. Like the analytics cards, this
-                    section is only rendered once real gallery items exist
-                    (or while loading, with its skeleton): while the class
-                    has no documented moments it is hidden entirely instead
-                    of showing a permanent "no moments yet" panel, and the
-                    Galeri nav entries follow the same showGallery rule so
-                    they never link to a section that is not on the page. */}
-                {showGallery && (
-                <div id="galeri" className={`bg-slate-50 dark:bg-[#121C28] p-8 rounded-2xl border border-slate-200 dark:border-slate-700/50 overflow-hidden shadow-sm dark:shadow-none transition-colors ${tabClass('galeri')}`}>
-                  <div className="flex justify-between items-center mb-6">
-                    <h3 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2 transition-colors">
-                      <ImageIcon className="h-6 w-6 text-pink-500 dark:text-pink-400" />
-                      Momen Kelas
-                    </h3>
-                    {galleryItems.length > 3 && <button onClick={() => setShowAllGallery(true)} className="text-xs text-cyan-600 dark:text-cyan-400 hover:underline">Lihat Semua</button>}
-                  </div>
-                  <div className="grid grid-cols-3 gap-4">
-                    {isLoading ? <><SkeletonBar className="aspect-square w-full" /><SkeletonBar className="aspect-square w-full" /><SkeletonBar className="aspect-square w-full" /></> : galleryItems.slice(0, 3).map((item) => <button key={item.id} onClick={() => setShowAllGallery(true)} className="aspect-square overflow-hidden rounded-xl border border-slate-300 bg-slate-200 text-left dark:border-slate-800 dark:bg-[#0A1118]"><img src={item.imageUrl} className="h-full w-full object-cover opacity-90 transition-all hover:scale-110 hover:opacity-100" alt={item.title} onError={(event) => { event.currentTarget.style.display = 'none'; }} /></button>)}
-                  </div>
-                </div>
-                )}
-
-              </div>
-
-              {/* Right Column: Jadwal, Agenda, Struktur */}
-              <div className={`space-y-8 ${activeMobileTab === 'jadwal' || activeMobileTab === 'agenda' ? 'block' : 'hidden md:block'}`}>
-                
+        <section className={`mx-auto max-w-7xl px-6 py-10 ${activeMobileTab === 'jadwal' || activeMobileTab === 'agenda' ? 'block' : 'hidden md:block'}`}>
+          <div className="grid items-start gap-6 lg:grid-cols-[1.05fr_.95fr]">
                 {/* 6. Jadwal Pelajaran Hari Ini */}
-                <div id="jadwal" className={`bg-gradient-to-br from-cyan-50 to-blue-50 dark:from-[#0C3243] dark:to-[#121C28] p-8 rounded-2xl border border-cyan-200 dark:border-cyan-800/40 shadow-sm dark:shadow-[0_0_20px_rgba(6,182,212,0.05)] relative overflow-hidden transition-colors ${tabClass('jadwal')}`}>
+                <div id="jadwal" className={`scroll-mt-8 bg-white dark:bg-[#121C28] p-6 sm:p-8 rounded-3xl border border-blue-100 dark:border-cyan-800/40 shadow-sm dark:shadow-[0_0_20px_rgba(6,182,212,0.05)] relative overflow-hidden transition-colors ${tabClass('jadwal')}`}>
                   <div className="absolute -right-6 -top-6 opacity-10">
                     <Clock className="h-40 w-40 text-cyan-600 dark:text-cyan-400" />
                   </div>
@@ -420,16 +402,32 @@ const LandingPage = ({
                     }) : <p className="text-sm text-slate-500 dark:text-slate-400">Belum ada jadwal untuk hari ini.</p>}
                   </div>
                 </div>
-
-                {/* Agenda & Struktur */}
-                <div className={`space-y-8 ${tabClass('agenda')}`}>
-                <div id="agenda" className="bg-slate-50 dark:bg-[#121C28] p-8 rounded-2xl border border-slate-200 dark:border-slate-700/50 shadow-sm dark:shadow-none transition-colors">
+            <div className={`space-y-6 ${tabClass('agenda')}`}>
+              <div id="pengumuman" className="scroll-mt-8 rounded-3xl border border-blue-100 bg-white p-6 shadow-sm transition-colors dark:border-slate-700/50 dark:bg-[#121C28] dark:shadow-none sm:p-8">
+                <h3 className="mb-5 flex items-center gap-2 text-lg font-bold text-slate-900 transition-colors dark:text-white"><Megaphone className="h-5 w-5 text-teal-500" />Pengumuman</h3>
+                <div className="space-y-4">
+                  {isLoading && <><SkeletonBar className="h-12 w-full" /><SkeletonBar className="h-12 w-full" /></>}
+                  {!isLoading && visibleAnnouncements.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">Belum ada pengumuman aktif.</p>}
+                  {visibleAnnouncements.map((ann) => {
+                    const validUntilLabel = formatAnnouncementDate(ann.date);
+                    return (
+                      <div key={ann.id} className="border-t border-slate-100 pt-4 first:border-0 first:pt-0 dark:border-slate-800">
+                        <p className={`text-xs font-extrabold uppercase tracking-wide ${ann.type === 'PENTING' ? 'text-orange-600 dark:text-orange-400' : ann.type === 'INFO' ? 'text-blue-600 dark:text-sky-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{ann.type}</p>
+                        <p className="mt-1 text-sm leading-relaxed text-slate-700 dark:text-slate-200">{ann.text}</p>
+                        {validUntilLabel && <p className="mt-1 text-xs font-semibold text-slate-500 dark:text-slate-400">Berlaku s.d. {validUntilLabel}</p>}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+                <div id="agenda" className="scroll-mt-8 bg-white dark:bg-[#121C28] p-6 sm:p-8 rounded-3xl border border-slate-200 dark:border-slate-700/50 shadow-sm dark:shadow-none transition-colors">
                   <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2 mb-6 transition-colors">
                     <CalendarDays className="h-5 w-5 text-orange-500 dark:text-orange-400" />
                     Agenda Terdekat
                   </h3>
                   <div className="space-y-5">
                     {isLoading && <><SkeletonBar className="h-12 w-full" /><SkeletonBar className="h-12 w-full" /></>}
+                    {!isLoading && agenda.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">Belum ada agenda kelas yang dijadwalkan.</p>}
                     {agenda.map((item) => {
                       const parsedDate = agendaWithDates.find((entry) => entry.item.id === item.id)?.date;
                       return (
@@ -450,20 +448,26 @@ const LandingPage = ({
                     Lihat Kalender Penuh
                   </button>
                 </div>
+            </div>
+          </div>
+        </section>
 
+        <section className={`mx-auto max-w-7xl px-6 pb-14 ${activeMobileTab === 'agenda' || activeMobileTab === 'galeri' ? 'block' : 'hidden md:block'}`}>
+          <div className="space-y-6">
+            <div className={tabClass('agenda')}>
                 {/* Struktur Kelas */}
-                <div className="bg-slate-50 dark:bg-[#121C28] p-8 rounded-2xl border border-slate-200 dark:border-slate-700/50 shadow-sm dark:shadow-none transition-colors">
+                <div className="bg-white dark:bg-[#121C28] p-6 sm:p-8 rounded-3xl border border-slate-200 dark:border-slate-700/50 shadow-sm dark:shadow-none transition-colors">
                   <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2 mb-6 transition-colors">
                     <Users className="h-5 w-5 text-indigo-500 dark:text-indigo-400" />
                     Pengurus Kelas
                   </h3>
-                  <div className="space-y-3">
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     {isLoading && <><SkeletonBar className="h-12 w-full" /><SkeletonBar className="h-12 w-full" /><SkeletonBar className="h-12 w-full" /><SkeletonBar className="h-12 w-full" /></>}
-                    {!isLoading && officers.length === 0 && <p className="py-4 text-center text-sm text-slate-500 dark:text-slate-400">Belum ada pengurus kelas yang ditambahkan.</p>}
+                    {!isLoading && officers.length === 0 && <p className="py-4 text-center text-sm sm:col-span-2 lg:col-span-3 text-slate-500 dark:text-slate-400">Belum ada pengurus kelas yang ditambahkan.</p>}
                     {officers.map((person) => {
                       const duty = officerDuties.find((item) => item.key === getOfficerDutyKey(person.role));
                       return (
-                      <div key={person.id} className="flex items-center gap-2 bg-white dark:bg-[#0A1118] px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800 transition-colors">
+                      <div key={person.id} className="flex flex-wrap items-center gap-2 bg-blue-50/60 dark:bg-[#0A1118] px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800 transition-colors">
                         <span className="min-w-0 flex-1 text-xs text-slate-500 dark:text-slate-400">{person.role}</span>
                         <span className="text-right text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors">{person.name}</span>
                         {duty && <button onClick={() => setSelectedOfficerDuty({ role: person.role, description: duty.description })} className="shrink-0 rounded-lg p-1.5 text-indigo-500 hover:bg-indigo-50 hover:text-indigo-700 dark:text-indigo-400 dark:hover:bg-indigo-950/40" title={`Lihat tugas ${person.role}`} aria-label={`Lihat tugas ${person.role}`}><Info className="h-4 w-4" /></button>}
@@ -471,9 +475,28 @@ const LandingPage = ({
                     )})}
                   </div>
                 </div>
-                </div>
-              </div>
             </div>
+                {/* 5. Galeri Momen Kelas. Like the analytics cards, this
+                    section is only rendered once real gallery items exist
+                    (or while loading, with its skeleton): while the class
+                    has no documented moments it is hidden entirely instead
+                    of showing a permanent "no moments yet" panel, and the
+                    Galeri nav entries follow the same showGallery rule so
+                    they never link to a section that is not on the page. */}
+                {showGallery && (
+                <div id="galeri" className={`scroll-mt-8 bg-white dark:bg-[#121C28] p-6 sm:p-8 rounded-3xl border border-slate-200 dark:border-slate-700/50 overflow-hidden shadow-sm dark:shadow-none transition-colors ${tabClass('galeri')}`}>
+                  <div className="flex justify-between items-center mb-6">
+                    <h3 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2 transition-colors">
+                      <ImageIcon className="h-6 w-6 text-pink-500 dark:text-pink-400" />
+                      Momen Kelas
+                    </h3>
+                    {galleryItems.length > 3 && <button onClick={() => setShowAllGallery(true)} className="text-xs text-cyan-600 dark:text-cyan-400 hover:underline">Lihat Semua</button>}
+                  </div>
+                  <div className="grid grid-cols-3 gap-4">
+                    {isLoading ? <><SkeletonBar className="aspect-square w-full" /><SkeletonBar className="aspect-square w-full" /><SkeletonBar className="aspect-square w-full" /></> : galleryItems.slice(0, 3).map((item) => <button key={item.id} onClick={() => setShowAllGallery(true)} className="aspect-square overflow-hidden rounded-xl border border-slate-300 bg-slate-200 text-left dark:border-slate-800 dark:bg-[#0A1118]"><img src={item.imageUrl} className="h-full w-full object-cover opacity-90 transition-all hover:scale-110 hover:opacity-100" alt={item.title} onError={(event) => { event.currentTarget.style.display = 'none'; }} /></button>)}
+                  </div>
+                </div>
+                )}
           </div>
         </section>
 
